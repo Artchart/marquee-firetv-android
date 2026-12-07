@@ -1,0 +1,22 @@
+<resources>
+    <style name="Theme.Marquee" parent="Theme.AppCompat.NoActionBar">
+        <item name="android:windowBackground">@color/marquee_bg</item>
+        <item name="android:colorBackground">@color/marquee_bg</item>
+        <item name="android:windowFullscreen">true</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="colorPrimary">@color/marquee_red</item>
+        <item name="colorPrimaryDark">@color/marquee_bg</item>
+        <item name="colorAccent">@color/marquee_red</item>
+    </style>
+
+    <style name="Theme.Marquee.Splash" parent="Theme.Marquee">
+        <item name="android:windowBackground">@drawable/splash_background</item>
+    </style>
+
+    <style name="Theme.Marquee.Dialog" parent="ThemeOverlay.AppCompat.Dialog.Alert">
+        <item name="android:background">@color/marquee_surface</item>
+        <item name="android:textColorPrimary">#FFFFFF</item>
+        <item name="android:textColorSecondary">#D4D4D8</item>
+        <item name="colorAccent">@color/marquee_red</item>
+    </style>
+</resources>

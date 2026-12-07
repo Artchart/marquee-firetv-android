@@ -1,0 +1,37 @@
+<resources>
+    <string name="app_name">Marquee</string>
+    <string name="splash_brand">MARQUEE</string>
+    <string name="splash_tagline">Movies &amp; TV Streaming</string>
+    <string name="error_title">Unable to connect</string>
+    <string name="error_subtitle">Check your Fire TV Wi-Fi connection and try again.</string>
+    <string name="error_with_reason">Could not load Marquee (%1$s). Check your internet connection and retry.</string>
+    <string name="action_retry">Retry</string>
+    <string name="action_go_home">Go Home</string>
+    <string name="press_back_again_to_exit">Press Back again to exit Marquee</string>
+    <string name="menu_home">Home</string>
+    <string name="menu_search">Search</string>
+    <string name="menu_reload">Reload Page</string>
+    <string name="menu_check_updates">Check for Updates</string>
+    <string name="menu_clear_cache">Clear Cache &amp; Reload</string>
+    <string name="menu_exit">Exit App</string>
+    <string name="menu_close">Close</string>
+    <string name="cache_cleared">WebView cache cleared</string>
+
+    <string name="update_available_title">Update Available</string>
+    <string name="update_available_message">A new version of Marquee for Fire TV is ready.\n\nCurrent version: v%1$s\nAvailable version: v%2$s</string>
+    <string name="update_now">Update Now</string>
+    <string name="update_later">Later</string>
+    <string name="update_checking">Checking for updates…</string>
+    <string name="update_up_to_date">You are running the latest version (v%1$s).</string>
+    <string name="update_unavailable">Could not check for updates right now. Playback is unaffected.</string>
+    <string name="update_downloading_title">Downloading Update v%1$s</string>
+    <string name="update_downloading_progress">Downloading and verifying update… %1$d%%</string>
+    <string name="update_downloading_indeterminate">Downloading and verifying update…</string>
+    <string name="update_cancel">Cancel</string>
+    <string name="update_failed_title">Update Not Installed</string>
+    <string name="update_permission_title">Allow App Updates</string>
+    <string name="update_permission_message">To install Marquee v%1$s, allow "Install unknown apps" for Marquee in Fire TV Settings, then press Back to continue.</string>
+    <string name="update_open_settings">Open Settings</string>
+    <string name="update_permission_manual_title">Allow App Updates Manually</string>
+    <string name="update_permission_manual_message">Open Fire TV Settings → My Fire TV → Developer Options → Install Unknown Apps, enable Marquee, and then check for updates again.</string>
+</resources>

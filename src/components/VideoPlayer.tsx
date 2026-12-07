@@ -1,0 +1,1197 @@
+import {
+  AlertTriangle,
+  ArrowLeft,
+  Bookmark,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Info,
+  Loader2,
+  Maximize,
+  Minimize,
+  RotateCcw,
+} from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { formatLanguageName } from '../constants/languages';
+import {
+  DEFAULT_PROVIDER_ID,
+  getDisabledProviders,
+  getEnabledProviders,
+  getProviderById,
+  isApprovedProviderUrl,
+} from '../providers/adapters';
+import type { ProviderId } from '../providers/types';
+import {
+  ApiError,
+  fetchMovieDetails,
+  fetchSeasonDetails,
+  fetchTvDetails,
+} from '../services/tmdb';
+import type {
+  EpisodeItem,
+  EpisodeProgressEntry,
+  MediaType,
+  MovieDetailsData,
+  SeasonDetailsData,
+  TVDetailsData,
+} from '../types/media';
+import { EpisodeCard } from './EpisodeCard';
+import { ErrorNotice, TmdbSetupNotice } from './FeedbackStates';
+import { PlayerSourceVariants, type PlayerTrackOption } from './PlayerSourceVariants';
+import { ProviderSelector } from './ProviderSelector';
+import { SeasonSelector } from './SeasonSelector';
+
+const PREFERRED_PROVIDER_STORAGE_KEY = 'marquee_preferred_provider_v1';
+
+function readPreferredProvider(): ProviderId {
+  try {
+    const saved = window.localStorage.getItem(PREFERRED_PROVIDER_STORAGE_KEY);
+    return getProviderById(saved).id;
+  } catch {
+    return DEFAULT_PROVIDER_ID;
+  }
+}
+
+interface VideoPlayerProps {
+  mode: 'movie' | 'tv';
+  tmdbId: number;
+  season?: number;
+  episode?: number;
+  onBack: () => void;
+  onOpenDetails: (id: number, type: MediaType) => void;
+  onSwitchEpisode: (tvId: number, season: number, episode: number) => void;
+  isInWatchlist: (id: number, type: MediaType) => boolean;
+  onToggleWatchlist: (item: {
+    tmdbId: number;
+    type: MediaType;
+    title: string;
+    posterPath: string | null;
+    backdropPath: string | null;
+    releaseYear: string;
+    voteAverage: number;
+  }) => void;
+  onRecordPlaybackStart: (meta: {
+    tmdbId: number;
+    type: MediaType;
+    providerId?: ProviderId;
+    title: string;
+    posterPath: string | null;
+    backdropPath: string | null;
+    releaseYear?: string;
+    season?: number;
+    episode?: number;
+  }) => void;
+  onRecordProviderProgress: (progress: {
+    tmdbId: number;
+    type: MediaType;
+    providerId: ProviderId;
+    season?: number;
+    episode?: number;
+    watchedDuration: number;
+    totalDuration: number;
+  }) => void;
+  getEpisodeProgress: (tmdbId: number, season: number, episode: number) => EpisodeProgressEntry | undefined;
+}
+
+export function VideoPlayer({
+  mode,
+  tmdbId,
+  season = 1,
+  episode = 1,
+  onBack,
+  onOpenDetails,
+  onSwitchEpisode,
+  isInWatchlist,
+  onToggleWatchlist,
+  onRecordPlaybackStart,
+  onRecordProviderProgress,
+  getEpisodeProgress,
+}: VideoPlayerProps) {
+  const [movieData, setMovieData] = useState<MovieDetailsData | null>(null);
+  const [tvData, setTvData] = useState<TVDetailsData | null>(null);
+  const [seasonData, setSeasonData] = useState<SeasonDetailsData | null>(null);
+  const [metaLoading, setMetaLoading] = useState(true);
+  const [metaError, setMetaError] = useState<string | null>(null);
+  const [metaErrorCode, setMetaErrorCode] = useState<string | null>(null);
+
+  const [browseSeason, setBrowseSeason] = useState<number>(season);
+  const [browseSeasonData, setBrowseSeasonData] = useState<SeasonDetailsData | null>(null);
+  const [browseSeasonLoading, setBrowseSeasonLoading] = useState(false);
+
+  const enabledProviders = useMemo(() => getEnabledProviders(), []);
+  const disabledProviders = useMemo(() => getDisabledProviders(), []);
+  const [selectedProviderId, setSelectedProviderId] = useState<ProviderId>(() =>
+    readPreferredProvider()
+  );
+  const selectedProvider = useMemo(
+    () => getProviderById(selectedProviderId),
+    [selectedProviderId]
+  );
+
+  const [iframeLoaded, setIframeLoaded] = useState(false);
+  const [playbackError, setPlaybackError] = useState<string | null>(null);
+  const [playerReloadKey, setPlayerReloadKey] = useState(0);
+
+  const [vidriftDiscovering, setVidriftDiscovering] = useState(false);
+  const [vidriftAudios, setVidriftAudios] = useState<PlayerTrackOption[]>([]);
+  const [vidriftActiveAudio, setVidriftActiveAudio] = useState<string | number | null>(null);
+  const [vidriftSources, setVidriftSources] = useState<PlayerTrackOption[]>([]);
+  const [vidriftActiveSource, setVidriftActiveSource] = useState<string | number | null>(null);
+  const [vidriftServers, setVidriftServers] = useState<PlayerTrackOption[]>([]);
+  const [vidriftActiveServer, setVidriftActiveServer] = useState<string | number | null>(null);
+  const [vidriftNotice, setVidriftNotice] = useState<string | null>(null);
+
+  const [serverByProvider, setServerByProvider] = useState<Partial<Record<ProviderId, string>>>(
+    {}
+  );
+
+  const iframeRef = useRef<HTMLIFrameElement>(null);
+  const playerContainerRef = useRef<HTMLDivElement>(null);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const lastPlaybackTimeRef = useRef<number>(0);
+  const pendingResumeRef = useRef<{
+    time: number;
+    expectedField: 'source' | 'server' | 'provider';
+    expectedValue?: string;
+  } | null>(null);
+  const seasonCacheRef = useRef<Map<string, SeasonDetailsData>>(new Map());
+
+  const activeProviderServer =
+    serverByProvider[selectedProvider.id] ?? selectedProvider.defaultServerOption;
+
+  const urlResolution = useMemo(() => {
+    const resolveOpts = activeProviderServer ? { server: activeProviderServer } : undefined;
+    const resolved =
+      mode === 'movie'
+        ? selectedProvider.resolveMovieUrl(tmdbId, resolveOpts)
+        : selectedProvider.resolveTvUrl(tmdbId, season, episode, resolveOpts);
+    if (!resolved.ok) return resolved;
+    if (!isApprovedProviderUrl(resolved.url, selectedProvider)) {
+      return { ok: false as const, error: 'Blocked unapproved provider URL.' };
+    }
+    return resolved;
+  }, [mode, tmdbId, season, episode, selectedProvider, activeProviderServer]);
+
+  const playerUrl = urlResolution.ok ? urlResolution.url : null;
+  const fallbackProviders = useMemo(
+    () => enabledProviders.filter((p) => p.id !== selectedProvider.id),
+    [enabledProviders, selectedProvider.id]
+  );
+
+  const handleSelectProviderServer = (nextServer: string) => {
+    setServerByProvider((prev) => ({
+      ...prev,
+      [selectedProvider.id]: nextServer,
+    }));
+    setPlaybackError(null);
+    setIframeLoaded(false);
+    setPlayerReloadKey((k) => k + 1);
+  };
+
+  const originalLanguageCode =
+    mode === 'movie' ? movieData?.originalLanguage : tvData?.originalLanguage;
+  const originalLanguageName = formatLanguageName(originalLanguageCode);
+
+  const sendVidriftCommand = useCallback((payload: Record<string, unknown>) => {
+    const win = iframeRef.current?.contentWindow;
+    if (!win) return;
+    win.postMessage(payload, 'https://embed.vidrift.net');
+  }, []);
+
+  const handleSelectProvider = (nextId: ProviderId) => {
+    const resolvedProvider = getProviderById(nextId);
+    if (
+      resolvedProvider.audioCapabilities.supportsResumeOnSwitch &&
+      lastPlaybackTimeRef.current > 2
+    ) {
+      pendingResumeRef.current = {
+        time: lastPlaybackTimeRef.current,
+        expectedField: 'provider',
+      };
+    } else {
+      pendingResumeRef.current = null;
+    }
+
+    setSelectedProviderId(resolvedProvider.id);
+    try {
+      window.localStorage.setItem(PREFERRED_PROVIDER_STORAGE_KEY, resolvedProvider.id);
+    } catch {
+      // Ignore storage errors
+    }
+    setPlaybackError(null);
+    setIframeLoaded(false);
+    setPlayerReloadKey((k) => k + 1);
+  };
+
+  useEffect(() => {
+    try {
+      window.localStorage.removeItem('marquee_popup_shield');
+    } catch {
+      // Ignore storage errors
+    }
+  }, []);
+
+  useEffect(() => {
+    const onFullscreenChange = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    document.addEventListener('fullscreenchange', onFullscreenChange);
+    return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
+  }, []);
+
+  const handleToggleFullscreen = () => {
+    const container = playerContainerRef.current;
+    if (!container) return;
+    if (document.fullscreenElement) {
+      void document.exitFullscreen().catch(() => {});
+    } else if (typeof container.requestFullscreen === 'function') {
+      void container.requestFullscreen().catch(() => {});
+    }
+  };
+
+  // Reset playback timestamp when switching to a different movie or episode
+  useEffect(() => {
+    lastPlaybackTimeRef.current = 0;
+    pendingResumeRef.current = null;
+  }, [mode, tmdbId, season, episode]);
+
+  // Reset iframe loading & VidRift variant discovery state when stream URL or provider changes
+  useEffect(() => {
+    setIframeLoaded(false);
+    setPlaybackError(null);
+    setVidriftAudios([]);
+    setVidriftActiveAudio(null);
+    setVidriftSources([]);
+    setVidriftActiveSource(null);
+    setVidriftServers([]);
+    setVidriftActiveServer(null);
+    setVidriftNotice(null);
+    setVidriftDiscovering(selectedProvider.id === 'vidrift');
+  }, [playerUrl, playerReloadKey, selectedProvider.id]);
+
+  // Timeout check if provider iframe does not finish loading
+  useEffect(() => {
+    if (!playerUrl || iframeLoaded || playbackError) return;
+    const timer = window.setTimeout(() => {
+      setPlaybackError(
+        `${selectedProvider.name} is taking longer than expected to respond. You can retry or switch to another playback source.`
+      );
+    }, 15000);
+    return () => window.clearTimeout(timer);
+  }, [playerUrl, iframeLoaded, playbackError, selectedProvider.name]);
+
+  // Documented BingeAPI postMessage listener with strict origin check
+  useEffect(() => {
+    if (selectedProvider.id !== 'bingeapi') return;
+
+    const handleProviderMessage = (event: MessageEvent) => {
+      if (event.origin !== 'https://bingeapi.st') return;
+      if (!event.data || typeof event.data !== 'object') return;
+      const payload = event.data as {
+        source?: string;
+        event?: string;
+        info?: Record<string, unknown>;
+      };
+      if (payload.source !== 'bingeapi_player') return;
+
+      if (payload.event === 'error') {
+        setPlaybackError(
+          'BingeAPI reported a playback error for this title. Choose another source below or retry.'
+        );
+        return;
+      }
+
+      if (payload.event === 'time' || payload.event === 'play' || payload.event === 'pause') {
+        const info = payload.info;
+        if (!info || typeof info !== 'object') return;
+        const rawTime =
+          typeof info.currentTime === 'number'
+            ? info.currentTime
+            : typeof info.time === 'number'
+              ? info.time
+              : null;
+        const rawDuration = typeof info.duration === 'number' ? info.duration : null;
+        if (rawTime !== null) {
+          lastPlaybackTimeRef.current = rawTime;
+        }
+        if (rawTime !== null && rawDuration !== null && rawDuration > 0) {
+          onRecordProviderProgress({
+            tmdbId,
+            type: mode,
+            providerId: 'bingeapi',
+            season: mode === 'tv' ? season : undefined,
+            episode: mode === 'tv' ? episode : undefined,
+            watchedDuration: rawTime,
+            totalDuration: rawDuration,
+          });
+        }
+      }
+    };
+
+    window.addEventListener('message', handleProviderMessage);
+    return () => window.removeEventListener('message', handleProviderMessage);
+  }, [selectedProvider.id, tmdbId, mode, season, episode, onRecordProviderProgress]);
+
+  // Documented VidRift postMessage listener (audios, sources, servers, resume & progress)
+  useEffect(() => {
+    if (selectedProvider.id !== 'vidrift') return;
+
+    const parseTrackArray = (input: unknown): PlayerTrackOption[] => {
+      if (!Array.isArray(input)) return [];
+      const items: PlayerTrackOption[] = [];
+      for (const entry of input) {
+        if (typeof entry === 'string' || typeof entry === 'number') {
+          const label = String(entry).trim();
+          if (label) items.push({ value: entry, label });
+        } else if (entry && typeof entry === 'object') {
+          const obj = entry as Record<string, unknown>;
+          const rawVal = obj.value ?? obj.id ?? obj.label;
+          const rawLabel = obj.label ?? obj.name ?? obj.language ?? obj.value;
+          if (
+            (typeof rawVal === 'string' || typeof rawVal === 'number') &&
+            (typeof rawLabel === 'string' || typeof rawLabel === 'number')
+          ) {
+            const label = String(rawLabel).trim();
+            if (label) {
+              items.push({
+                value: rawVal,
+                label,
+                state: typeof obj.state === 'string' ? obj.state : undefined,
+              });
+            }
+          }
+        }
+      }
+      return items;
+    };
+
+    const handleVidriftMessage = (event: MessageEvent) => {
+      if (event.origin !== 'https://embed.vidrift.net') return;
+      if (!event.data || typeof event.data !== 'object') return;
+
+      const msg = event.data as Record<string, unknown>;
+      const type = msg.type;
+
+      if (type === 'vidrift:progress') {
+        const currentTime = typeof msg.currentTime === 'number' ? msg.currentTime : null;
+        const duration = typeof msg.duration === 'number' ? msg.duration : null;
+        if (currentTime !== null) {
+          lastPlaybackTimeRef.current = currentTime;
+        }
+        if (currentTime !== null && duration !== null && duration > 0) {
+          onRecordProviderProgress({
+            tmdbId,
+            type: mode,
+            providerId: 'vidrift',
+            season: mode === 'tv' ? season : undefined,
+            episode: mode === 'tv' ? episode : undefined,
+            watchedDuration: currentTime,
+            totalDuration: duration,
+          });
+        }
+        return;
+      }
+
+      if (type === 'vidrift:command-error') {
+        const reason = typeof msg.reason === 'string' ? msg.reason : 'unknown';
+        const field = typeof msg.field === 'string' ? msg.field : 'option';
+        if (reason === 'click-required') {
+          setVidriftNotice(
+            'Click play inside the VidRift player first, then select your audio track or dubbed version.'
+          );
+        } else if (reason === 'invalid') {
+          setVidriftNotice(
+            `That ${field} is not available for this stream. Try another mirror or source.`
+          );
+        } else {
+          setVidriftNotice(`Could not switch ${field} (${reason}). Playback continues normally.`);
+        }
+        return;
+      }
+
+      if (type === 'vidrift:state') {
+        setVidriftDiscovering(false);
+
+        const currentTime = typeof msg.currentTime === 'number' ? msg.currentTime : null;
+        const duration = typeof msg.duration === 'number' ? msg.duration : null;
+        if (currentTime !== null && currentTime > 0) {
+          lastPlaybackTimeRef.current = currentTime;
+        }
+        if (currentTime !== null && duration !== null && duration > 0) {
+          onRecordProviderProgress({
+            tmdbId,
+            type: mode,
+            providerId: 'vidrift',
+            season: mode === 'tv' ? season : undefined,
+            episode: mode === 'tv' ? episode : undefined,
+            watchedDuration: currentTime,
+            totalDuration: duration,
+          });
+        }
+
+        if (Array.isArray(msg.audios)) {
+          setVidriftAudios(parseTrackArray(msg.audios));
+        }
+        if (Array.isArray(msg.sources)) {
+          setVidriftSources(parseTrackArray(msg.sources));
+        }
+        if (Array.isArray(msg.servers)) {
+          setVidriftServers(parseTrackArray(msg.servers));
+        }
+
+        if (typeof msg.audio === 'string' || typeof msg.audio === 'number') {
+          setVidriftActiveAudio(msg.audio);
+        }
+        if (typeof msg.source === 'string' || typeof msg.source === 'number') {
+          setVidriftActiveSource(msg.source);
+        }
+        if (typeof msg.server === 'string' || typeof msg.server === 'number') {
+          setVidriftActiveServer(msg.server);
+        }
+
+        const pending = pendingResumeRef.current;
+        if (pending && pending.time > 2) {
+          const matchesTarget =
+            pending.expectedField === 'provider' ||
+            (pending.expectedField === 'source' &&
+              pending.expectedValue !== undefined &&
+              String(msg.source) === pending.expectedValue) ||
+            (pending.expectedField === 'server' &&
+              pending.expectedValue !== undefined &&
+              String(msg.server) === pending.expectedValue);
+
+          if (matchesTarget && duration && duration > 0) {
+            sendVidriftCommand({ type: 'vidrift:resume', currentTime: pending.time });
+            pendingResumeRef.current = null;
+          }
+        }
+      }
+    };
+
+    window.addEventListener('message', handleVidriftMessage);
+    return () => window.removeEventListener('message', handleVidriftMessage);
+  }, [
+    selectedProvider.id,
+    tmdbId,
+    mode,
+    season,
+    episode,
+    onRecordProviderProgress,
+    sendVidriftCommand,
+  ]);
+
+  // Ask VidRift for vidrift:state once iframe loads
+  useEffect(() => {
+    if (selectedProvider.id !== 'vidrift' || !iframeLoaded) return;
+
+    sendVidriftCommand({ type: 'vidrift:get-state' });
+    const retryTimer = window.setTimeout(() => {
+      sendVidriftCommand({ type: 'vidrift:get-state' });
+    }, 1200);
+    const stopSpinnerTimer = window.setTimeout(() => {
+      setVidriftDiscovering(false);
+    }, 4500);
+
+    return () => {
+      window.clearTimeout(retryTimer);
+      window.clearTimeout(stopSpinnerTimer);
+    };
+  }, [selectedProvider.id, iframeLoaded, sendVidriftCommand]);
+
+  const handleSelectVidriftAudio = (value: string | number) => {
+    setVidriftNotice(null);
+    setVidriftActiveAudio(value);
+    sendVidriftCommand({ type: 'vidrift:set', audio: value });
+  };
+
+  const handleSelectVidriftSource = (value: string | number) => {
+    setVidriftNotice(null);
+    const resumeAt = lastPlaybackTimeRef.current;
+    setVidriftActiveSource(value);
+    sendVidriftCommand({ type: 'vidrift:set', source: value });
+    if (resumeAt > 2) {
+      pendingResumeRef.current = {
+        time: resumeAt,
+        expectedField: 'source',
+        expectedValue: String(value),
+      };
+      sendVidriftCommand({ type: 'vidrift:resume', currentTime: resumeAt });
+    }
+  };
+
+  const handleSelectVidriftServer = (value: string | number) => {
+    setVidriftNotice(null);
+    const resumeAt = lastPlaybackTimeRef.current;
+    setVidriftActiveServer(value);
+    sendVidriftCommand({ type: 'vidrift:set', server: value });
+    if (resumeAt > 2) {
+      pendingResumeRef.current = {
+        time: resumeAt,
+        expectedField: 'server',
+        expectedValue: String(value),
+      };
+      sendVidriftCommand({ type: 'vidrift:resume', currentTime: resumeAt });
+    }
+  };
+
+  // Keep browseSeason synced to active playback season when switching episodes
+  useEffect(() => {
+    if (mode === 'tv') {
+      setBrowseSeason(season);
+    }
+  }, [mode, season]);
+
+  // Load Movie or TV Show metadata
+  useEffect(() => {
+    let active = true;
+    setMetaLoading(true);
+    setMetaError(null);
+    setMetaErrorCode(null);
+
+    if (mode === 'movie') {
+      setTvData(null);
+      setSeasonData(null);
+      fetchMovieDetails(tmdbId)
+        .then((data) => {
+          if (!active) return;
+          setMovieData(data);
+          onRecordPlaybackStart({
+            tmdbId: data.id,
+            type: 'movie',
+            providerId: selectedProvider.id,
+            title: data.title,
+            posterPath: data.posterPath,
+            backdropPath: data.backdropPath,
+            releaseYear: data.releaseYear,
+          });
+        })
+        .catch((err) => {
+          if (!active) return;
+          setMetaError(err instanceof Error ? err.message : 'Unable to load movie metadata.');
+          setMetaErrorCode(err instanceof ApiError ? err.code : 'LOAD_ERROR');
+        })
+        .finally(() => {
+          if (active) setMetaLoading(false);
+        });
+    } else {
+      setMovieData(null);
+      fetchTvDetails(tmdbId)
+        .then((data) => {
+          if (!active) return;
+          setTvData(data);
+          onRecordPlaybackStart({
+            tmdbId: data.id,
+            type: 'tv',
+            providerId: selectedProvider.id,
+            title: data.title,
+            posterPath: data.posterPath,
+            backdropPath: data.backdropPath,
+            releaseYear: data.releaseYear,
+            season,
+            episode,
+          });
+        })
+        .catch((err) => {
+          if (!active) return;
+          setMetaError(err instanceof Error ? err.message : 'Unable to load TV show metadata.');
+          setMetaErrorCode(err instanceof ApiError ? err.code : 'LOAD_ERROR');
+        })
+        .finally(() => {
+          if (active) setMetaLoading(false);
+        });
+    }
+
+    return () => {
+      active = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, tmdbId]);
+
+  // Record TV episode or provider switches immediately in watch history
+  useEffect(() => {
+    if (mode === 'tv' && tvData) {
+      onRecordPlaybackStart({
+        tmdbId: tvData.id,
+        type: 'tv',
+        providerId: selectedProvider.id,
+        title: tvData.title,
+        posterPath: tvData.posterPath,
+        backdropPath: tvData.backdropPath,
+        releaseYear: tvData.releaseYear,
+        season,
+        episode,
+      });
+    } else if (mode === 'movie' && movieData) {
+      onRecordPlaybackStart({
+        tmdbId: movieData.id,
+        type: 'movie',
+        providerId: selectedProvider.id,
+        title: movieData.title,
+        posterPath: movieData.posterPath,
+        backdropPath: movieData.backdropPath,
+        releaseYear: movieData.releaseYear,
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, tvData?.id, movieData?.id, season, episode, selectedProvider.id]);
+
+  // Load active playback season episodes (used for Prev/Next episode navigation & episode metadata)
+  useEffect(() => {
+    if (mode !== 'tv') return;
+    let active = true;
+    const key = `${tmdbId}-${season}`;
+    const cached = seasonCacheRef.current.get(key);
+    if (cached) {
+      setSeasonData(cached);
+      return;
+    }
+
+    fetchSeasonDetails(tmdbId, season)
+      .then((data) => {
+        if (!active) return;
+        seasonCacheRef.current.set(key, data);
+        setSeasonData(data);
+      })
+      .catch(() => {
+        if (active) setSeasonData(null);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [mode, tmdbId, season]);
+
+  // Load browsed season episodes in the list below the player
+  useEffect(() => {
+    if (mode !== 'tv') return;
+    let active = true;
+    const key = `${tmdbId}-${browseSeason}`;
+    const cached = seasonCacheRef.current.get(key);
+    if (cached) {
+      setBrowseSeasonData(cached);
+      setBrowseSeasonLoading(false);
+      return;
+    }
+
+    setBrowseSeasonLoading(true);
+    fetchSeasonDetails(tmdbId, browseSeason)
+      .then((data) => {
+        if (!active) return;
+        seasonCacheRef.current.set(key, data);
+        setBrowseSeasonData(data);
+      })
+      .catch(() => {
+        if (active) setBrowseSeasonData(null);
+      })
+      .finally(() => {
+        if (active) setBrowseSeasonLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [mode, tmdbId, browseSeason]);
+
+  const currentEpisodeInfo = useMemo<EpisodeItem | null>(() => {
+    if (mode !== 'tv' || !seasonData) return null;
+    return seasonData.episodes.find((ep) => ep.episodeNumber === episode) ?? null;
+  }, [mode, seasonData, episode]);
+
+  const orderedRegularSeasons = useMemo(() => {
+    if (!tvData) return [];
+    return [...tvData.seasons]
+      .filter((s) => s.seasonNumber >= 1)
+      .sort((a, b) => a.seasonNumber - b.seasonNumber);
+  }, [tvData]);
+
+  const episodeNavState = useMemo(() => {
+    if (mode !== 'tv' || !seasonData || seasonData.episodes.length === 0) {
+      return {
+        hasPrev: false,
+        hasNext: false,
+        prevLabel: 'Previous Episode',
+        nextLabel: 'Next Episode',
+      };
+    }
+
+    const eps = seasonData.episodes;
+    const idx = eps.findIndex((ep) => ep.episodeNumber === episode);
+    const seasonIdx = orderedRegularSeasons.findIndex((s) => s.seasonNumber === season);
+
+    const hasPrevInSeason = idx > 0;
+    const hasPrevSeason = seasonIdx > 0;
+    const hasNextInSeason = idx !== -1 && idx < eps.length - 1;
+    const hasNextSeason = seasonIdx !== -1 && seasonIdx < orderedRegularSeasons.length - 1;
+
+    return {
+      hasPrev: hasPrevInSeason || hasPrevSeason,
+      hasNext: hasNextInSeason || hasNextSeason,
+      prevLabel: hasPrevInSeason
+        ? `Previous (E${eps[idx - 1].episodeNumber})`
+        : hasPrevSeason
+          ? `Previous Season`
+          : 'Previous Episode',
+      nextLabel: hasNextInSeason
+        ? `Next (E${eps[idx + 1].episodeNumber})`
+        : hasNextSeason
+          ? `Next Season`
+          : 'Next Episode',
+    };
+  }, [mode, seasonData, episode, orderedRegularSeasons, season]);
+
+  const handlePrevEpisode = async () => {
+    if (!seasonData) return;
+    const eps = seasonData.episodes;
+    const idx = eps.findIndex((ep) => ep.episodeNumber === episode);
+    if (idx > 0) {
+      onSwitchEpisode(tmdbId, season, eps[idx - 1].episodeNumber);
+      return;
+    }
+
+    const seasonIdx = orderedRegularSeasons.findIndex((s) => s.seasonNumber === season);
+    if (seasonIdx > 0) {
+      const prevSeasonNum = orderedRegularSeasons[seasonIdx - 1].seasonNumber;
+      const cacheKey = `${tmdbId}-${prevSeasonNum}`;
+      try {
+        const prevSeasonDetails =
+          seasonCacheRef.current.get(cacheKey) ??
+          (await fetchSeasonDetails(tmdbId, prevSeasonNum));
+        seasonCacheRef.current.set(cacheKey, prevSeasonDetails);
+        const lastEp = prevSeasonDetails.episodes[prevSeasonDetails.episodes.length - 1];
+        if (lastEp) {
+          onSwitchEpisode(tmdbId, prevSeasonNum, lastEp.episodeNumber);
+        }
+      } catch {
+        onSwitchEpisode(tmdbId, prevSeasonNum, 1);
+      }
+    }
+  };
+
+  const handleNextEpisode = async () => {
+    if (!seasonData) return;
+    const eps = seasonData.episodes;
+    const idx = eps.findIndex((ep) => ep.episodeNumber === episode);
+    if (idx !== -1 && idx < eps.length - 1) {
+      onSwitchEpisode(tmdbId, season, eps[idx + 1].episodeNumber);
+      return;
+    }
+
+    const seasonIdx = orderedRegularSeasons.findIndex((s) => s.seasonNumber === season);
+    if (seasonIdx !== -1 && seasonIdx < orderedRegularSeasons.length - 1) {
+      const nextSeasonNum = orderedRegularSeasons[seasonIdx + 1].seasonNumber;
+      const cacheKey = `${tmdbId}-${nextSeasonNum}`;
+      try {
+        const nextSeasonDetails =
+          seasonCacheRef.current.get(cacheKey) ??
+          (await fetchSeasonDetails(tmdbId, nextSeasonNum));
+        seasonCacheRef.current.set(cacheKey, nextSeasonDetails);
+        const firstEp = nextSeasonDetails.episodes[0];
+        if (firstEp) {
+          onSwitchEpisode(tmdbId, nextSeasonNum, firstEp.episodeNumber);
+        }
+      } catch {
+        onSwitchEpisode(tmdbId, nextSeasonNum, 1);
+      }
+    }
+  };
+
+  if (metaErrorCode === 'NOT_FOUND') {
+    return (
+      <div className="pt-20">
+        <ErrorNotice
+          title="Title not found"
+          message="This TMDB ID could not be found. Check the URL or browse available titles."
+          onRetry={onBack}
+        />
+      </div>
+    );
+  }
+
+  const title = mode === 'movie' ? movieData?.title : tvData?.title;
+  const posterPath = mode === 'movie' ? movieData?.posterPath ?? null : tvData?.posterPath ?? null;
+  const backdropPath =
+    mode === 'movie' ? movieData?.backdropPath ?? null : tvData?.backdropPath ?? null;
+  const releaseYear = mode === 'movie' ? movieData?.releaseYear ?? '' : tvData?.releaseYear ?? '';
+  const voteAverage = mode === 'movie' ? movieData?.voteAverage ?? 0 : tvData?.voteAverage ?? 0;
+  const saved = isInWatchlist(tmdbId, mode);
+
+  return (
+    <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 pt-16 md:pt-24 pb-14">
+      {/* Top Action Bar */}
+      <div data-tv-row="watch-actions" className="flex flex-wrap items-center justify-between gap-3 mb-4">
+        <div className="flex items-center gap-3 min-w-0">
+          <button
+            type="button"
+            onClick={onBack}
+            className="min-h-[40px] px-3.5 py-2 rounded-lg bg-white/8 hover:bg-white/15 border border-white/10 text-zinc-200 text-xs sm:text-sm font-medium inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <ArrowLeft className="w-4 h-4" />
+            <span>Back</span>
+          </button>
+
+          {title && (
+            <div className="min-w-0">
+              <p className="text-sm sm:text-base font-semibold text-white truncate">
+                {title}
+                {mode === 'tv' && (
+                  <span className="text-zinc-400 font-normal ml-2 tabular-nums">
+                    S{season} · E{episode}
+                  </span>
+                )}
+              </p>
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => setPlayerReloadKey((k) => k + 1)}
+            className="min-h-[40px] px-3.5 py-2 rounded-lg bg-white/8 hover:bg-white/15 border border-white/10 text-zinc-200 text-xs sm:text-sm font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <RotateCcw className="w-3.5 h-3.5" />
+            <span className="hidden sm:inline">Reload Player</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleToggleFullscreen}
+            aria-label={isFullscreen ? 'Exit fullscreen' : 'Enter fullscreen'}
+            className="min-h-[40px] px-3.5 py-2 rounded-lg bg-white/8 hover:bg-white/15 border border-white/10 text-zinc-200 text-xs sm:text-sm font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            {isFullscreen ? <Minimize className="w-3.5 h-3.5" /> : <Maximize className="w-3.5 h-3.5" />}
+            <span className="hidden sm:inline">{isFullscreen ? 'Exit Full' : 'Fullscreen'}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => onOpenDetails(tmdbId, mode)}
+            className="min-h-[40px] px-3.5 py-2 rounded-lg bg-white/8 hover:bg-white/15 border border-white/10 text-zinc-200 text-xs sm:text-sm font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Info className="w-3.5 h-3.5" />
+            <span>Details</span>
+          </button>
+        </div>
+      </div>
+
+      {/* Multi-Provider Selector */}
+      <ProviderSelector
+        enabledProviders={enabledProviders}
+        disabledProviders={disabledProviders}
+        selectedProviderId={selectedProvider.id}
+        switching={Boolean(playerUrl && !iframeLoaded && !playbackError)}
+        onSelectProvider={handleSelectProvider}
+      />
+
+      {/* In-Player Server / Multi-Audio Tracks / Separate Source Variants stacked directly under Players for instant remote Up/Down switching */}
+      {!playbackError &&
+        urlResolution.ok &&
+        (selectedProvider.id === 'vidrift' ||
+          Boolean(selectedProvider.serverOptions && selectedProvider.serverOptions.length > 1)) && (
+          <PlayerSourceVariants
+            providerName={selectedProvider.name}
+            discovering={selectedProvider.id === 'vidrift' ? vidriftDiscovering : false}
+            audios={vidriftAudios}
+            activeAudioValue={vidriftActiveAudio}
+            sources={vidriftSources}
+            activeSourceValue={vidriftActiveSource}
+            servers={vidriftServers}
+            activeServerValue={vidriftActiveServer}
+            providerServerOptions={selectedProvider.serverOptions}
+            activeProviderServer={activeProviderServer}
+            providerServerNote={selectedProvider.serverNote}
+            notice={vidriftNotice}
+            onSelectAudio={handleSelectVidriftAudio}
+            onSelectSource={handleSelectVidriftSource}
+            onSelectServer={handleSelectVidriftServer}
+            onSelectProviderServer={handleSelectProviderServer}
+            onDismissNotice={() => setVidriftNotice(null)}
+          />
+        )}
+
+      {!selectedProvider.supportsProgressTracking && (
+        <p className="mb-3 text-xs text-zinc-400">
+          Progress auto-sync is not supported by {selectedProvider.name}. Playback works normally; use VidLink, BingeAPI, or VidRift to sync Continue Watching progress.
+        </p>
+      )}
+
+      {/* Responsive 16:9 Multi-Provider Player */}
+      <div
+        ref={playerContainerRef}
+        className="relative w-full aspect-video rounded-2xl overflow-hidden bg-black border border-white/10 shadow-2xl"
+      >
+        {playerUrl && !iframeLoaded && !playbackError && (
+          <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#0B0B0F] text-zinc-300 z-10 pointer-events-none">
+            <Loader2 className="w-8 h-8 text-[#E50914] animate-spin mb-3" />
+            <p className="text-sm font-medium">Loading {selectedProvider.name} player...</p>
+          </div>
+        )}
+
+        {!urlResolution.ok || playbackError ? (
+          <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center bg-[#0D0D12] z-20">
+            <AlertTriangle className="w-9 h-9 text-[#E50914] mb-3" />
+            <h2 className="font-display text-lg font-bold text-white">
+              {selectedProvider.name} could not load this stream
+            </h2>
+            <p className="mt-1.5 text-sm text-zinc-400 max-w-lg">
+              {!urlResolution.ok ? urlResolution.error : playbackError}
+            </p>
+            <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+              {urlResolution.ok && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPlaybackError(null);
+                    setPlayerReloadKey((k) => k + 1);
+                  }}
+                  className="min-h-[40px] px-4 py-2 rounded-lg bg-[#E50914] hover:bg-[#F40A17] text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2 cursor-pointer"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                  <span>Retry {selectedProvider.name}</span>
+                </button>
+              )}
+              {selectedProvider.serverOptions &&
+                selectedProvider.serverOptions
+                  .filter((opt) => opt.value !== activeProviderServer)
+                  .slice(0, 3)
+                  .map((opt) => (
+                    <button
+                      key={`err-srv-${opt.value}`}
+                      type="button"
+                      onClick={() => handleSelectProviderServer(opt.value)}
+                      className="min-h-[40px] px-4 py-2 rounded-lg bg-white/12 hover:bg-white/20 border border-white/15 text-white text-xs sm:text-sm font-medium transition-colors cursor-pointer"
+                    >
+                      Try {opt.label}
+                    </button>
+                  ))}
+              {fallbackProviders.slice(0, 4).map((provider) => (
+                <button
+                  key={provider.id}
+                  type="button"
+                  onClick={() => handleSelectProvider(provider.id)}
+                  className="min-h-[40px] px-4 py-2 rounded-lg bg-white/10 hover:bg-white/18 border border-white/12 text-white text-xs sm:text-sm font-medium transition-colors cursor-pointer"
+                >
+                  Switch to {provider.name}
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <iframe
+            ref={iframeRef}
+            key={`${selectedProvider.id}-${playerUrl}-${playerReloadKey}`}
+            tabIndex={-1}
+            src={playerUrl ?? undefined}
+            title={
+              title
+                ? mode === 'tv'
+                  ? `${title} Season ${season} Episode ${episode} (${selectedProvider.name})`
+                  : `${title} (${selectedProvider.name})`
+                : `${selectedProvider.name} Video Player`
+            }
+            allow={selectedProvider.embedConfig.allow}
+            allowFullScreen={selectedProvider.embedConfig.allowFullScreen}
+            referrerPolicy={selectedProvider.embedConfig.referrerPolicy}
+            onLoad={() => setIframeLoaded(true)}
+            onError={() =>
+              setPlaybackError(
+                `${selectedProvider.name} failed to load in the player frame. Choose another source below.`
+              )
+            }
+            className="w-full h-full border-0"
+          />
+        )}
+      </div>
+
+      {/* TV Episode Prev / Next Controls */}
+      {mode === 'tv' && (
+        <div
+          data-tv-row="episode-nav"
+          className="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-[#111116] border border-white/8 p-3 sm:p-4"
+        >
+          <button
+            type="button"
+            disabled={!episodeNavState.hasPrev}
+            onClick={handlePrevEpisode}
+            className="min-h-[44px] px-4 py-2 rounded-lg bg-white/8 hover:bg-white/15 disabled:opacity-35 disabled:pointer-events-none text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <ChevronLeft className="w-4 h-4" />
+            <span>{episodeNavState.prevLabel}</span>
+          </button>
+
+          <div className="text-xs sm:text-sm text-zinc-300 font-medium tabular-nums text-center">
+            Season {season} · Episode {episode}
+            {currentEpisodeInfo?.name ? ` — ${currentEpisodeInfo.name}` : ''}
+          </div>
+
+          <button
+            type="button"
+            disabled={!episodeNavState.hasNext}
+            onClick={handleNextEpisode}
+            className="min-h-[44px] px-4 py-2 rounded-lg bg-[#E50914] hover:bg-[#F40A17] disabled:bg-white/8 disabled:opacity-35 disabled:pointer-events-none text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <span>{episodeNavState.nextLabel}</span>
+            <ChevronRight className="w-4 h-4" />
+          </button>
+        </div>
+      )}
+
+      {/* Title & Episode Information Underneath */}
+      <div className="mt-6">
+        {metaLoading ? (
+          <div className="rounded-xl bg-[#111116] border border-white/8 p-6 animate-pulse">
+            <div className="h-7 w-64 bg-white/10 rounded mb-3" />
+            <div className="h-4 w-full max-w-2xl bg-white/8 rounded mb-2" />
+            <div className="h-4 w-2/3 max-w-xl bg-white/8 rounded" />
+          </div>
+        ) : metaError ? (
+          metaErrorCode === 'TMDB_KEY_MISSING' || metaErrorCode === 'TMDB_KEY_INVALID' ? (
+            <TmdbSetupNotice />
+          ) : (
+            <ErrorNotice title="Metadata unavailable" message={metaError} />
+          )
+        ) : (
+          <div className="rounded-2xl bg-[#111116] border border-white/8 p-5 sm:p-7 flex flex-col lg:flex-row lg:items-start justify-between gap-6">
+            <div className="min-w-0 flex-1">
+              <div className="flex flex-wrap items-center gap-2 text-xs sm:text-sm text-zinc-400 tabular-nums">
+                <span className="text-[#E50914] font-semibold">
+                  {mode === 'movie' ? 'Movie' : `Season ${season} · Episode ${episode}`}
+                </span>
+                {releaseYear && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>{releaseYear}</span>
+                  </>
+                )}
+                {mode === 'movie' && movieData?.runtime && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>{movieData.runtime}m</span>
+                  </>
+                )}
+                {mode === 'tv' && currentEpisodeInfo?.runtime && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>{currentEpisodeInfo.runtime}m</span>
+                  </>
+                )}
+                {voteAverage > 0 && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>{voteAverage.toFixed(1)} / 10</span>
+                  </>
+                )}
+                {originalLanguageName && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>Original: {originalLanguageName}</span>
+                  </>
+                )}
+              </div>
+
+              <h1 className="mt-2 font-display text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
+                {mode === 'tv' && currentEpisodeInfo
+                  ? `${title} — ${currentEpisodeInfo.name}`
+                  : title}
+              </h1>
+
+              {mode === 'movie' && movieData?.genres && movieData.genres.length > 0 && (
+                <p className="mt-2 text-xs sm:text-sm text-zinc-400">
+                  {movieData.genres.map((g) => g.name).join(' · ')}
+                </p>
+              )}
+
+              {mode === 'tv' && tvData?.genres && tvData.genres.length > 0 && (
+                <p className="mt-2 text-xs sm:text-sm text-zinc-400">
+                  {tvData.genres.map((g) => g.name).join(' · ')}
+                </p>
+              )}
+
+              <p className="mt-3 text-sm sm:text-base text-zinc-300 leading-relaxed max-w-3xl">
+                {mode === 'tv'
+                  ? currentEpisodeInfo?.overview || tvData?.overview || 'No episode description available.'
+                  : movieData?.overview || 'No movie overview available.'}
+              </p>
+            </div>
+
+            {title && (
+              <div className="flex flex-wrap items-center gap-3 shrink-0">
+                <button
+                  type="button"
+                  onClick={() =>
+                    onToggleWatchlist({
+                      tmdbId,
+                      type: mode,
+                      title,
+                      posterPath,
+                      backdropPath,
+                      releaseYear,
+                      voteAverage,
+                    })
+                  }
+                  className="min-h-[44px] px-5 py-2.5 rounded-lg bg-white/8 hover:bg-white/15 border border-white/12 text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  {saved ? (
+                    <>
+                      <Check className="w-4 h-4 text-[#E50914]" />
+                      <span>In My List</span>
+                    </>
+                  ) : (
+                    <>
+                      <Bookmark className="w-4 h-4" />
+                      <span>Add to My List</span>
+                    </>
+                  )}
+                </button>
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Season & Episode Switcher for TV */}
+      {mode === 'tv' && tvData && tvData.seasons.length > 0 && (
+        <section className="mt-10">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 mb-5">
+            <h2 className="font-display text-xl sm:text-2xl font-bold text-white">
+              Seasons &amp; Episodes
+            </h2>
+            <SeasonSelector
+              seasons={tvData.seasons}
+              selectedSeason={browseSeason}
+              onSelectSeason={(s) => setBrowseSeason(s)}
+            />
+          </div>
+
+          {browseSeasonLoading ? (
+            <div className="space-y-4">
+              {Array.from({ length: 3 }).map((_, idx) => (
+                <div
+                  key={idx}
+                  className="h-36 rounded-xl bg-[#111116] border border-white/8 animate-pulse"
+                />
+              ))}
+            </div>
+          ) : browseSeasonData ? (
+            <div className="space-y-4">
+              {browseSeasonData.episodes.map((ep) => {
+                const epProg = getEpisodeProgress(tmdbId, browseSeason, ep.episodeNumber);
+                return (
+                  <EpisodeCard
+                    key={ep.id || `${browseSeason}-${ep.episodeNumber}`}
+                    episode={ep}
+                    progressPercentage={epProg?.progressPercentage}
+                    isCurrent={browseSeason === season && ep.episodeNumber === episode}
+                    onPlay={(selectedEp) =>
+                      onSwitchEpisode(tmdbId, browseSeason, selectedEp.episodeNumber)
+                    }
+                  />
+                );
+              })}
+            </div>
+          ) : null}
+        </section>
+      )}
+    </div>
+  );
+}

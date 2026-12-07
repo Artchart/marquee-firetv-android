@@ -1,0 +1,6 @@
+{
+  "name": "Marquee — Movies & TV Streaming",
+  "description": "Cinematic movies and TV streaming platform powered by TMDB and VidLink Pro with real-time search, episode navigation, My List, and Continue Watching.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

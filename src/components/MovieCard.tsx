@@ -1,0 +1,164 @@
+import { Bookmark, Check, Film, Play, Tv } from 'lucide-react';
+import { useState } from 'react';
+import { getPosterUrl } from '../services/tmdb';
+import type { MediaType } from '../types/media';
+
+interface MovieCardProps {
+  id: number;
+  mediaType: MediaType;
+  title: string;
+  posterPath: string | null;
+  releaseYear?: string;
+  voteAverage?: number;
+  progressPercentage?: number;
+  subtitleOverride?: string;
+  inWatchlist?: boolean;
+  onSelect: () => void;
+  onToggleWatchlist?: () => void;
+  onPlay?: () => void;
+  fluid?: boolean;
+}
+
+export function MovieCard({
+  mediaType,
+  title,
+  posterPath,
+  releaseYear,
+  voteAverage,
+  progressPercentage,
+  subtitleOverride,
+  inWatchlist,
+  onSelect,
+  onToggleWatchlist,
+  onPlay,
+  fluid = false,
+}: MovieCardProps) {
+  const [imgFailed, setImgFailed] = useState(false);
+  const posterUrl = !imgFailed ? getPosterUrl(posterPath, 'w500') : null;
+  const hasProgress = typeof progressPercentage === 'number' && progressPercentage > 0;
+  const formattedRating =
+    typeof voteAverage === 'number' && voteAverage > 0 ? voteAverage.toFixed(1) : null;
+
+  return (
+    <article
+      className={`group relative flex flex-col ${
+        fluid ? 'w-full' : 'w-[144px] sm:w-[168px] md:w-[188px] lg:w-[202px] shrink-0 snap-start'
+      }`}
+    >
+      <div
+        data-tv-card="true"
+        className="relative aspect-[2/3] w-full rounded-xl overflow-hidden bg-[#141418] border border-white/8 transition-transform duration-200 ease-out group-hover:scale-[1.03] group-focus-within:scale-[1.02]"
+      >
+        <button
+          type="button"
+          onClick={onSelect}
+          aria-label={`Open ${title}`}
+          className="w-full h-full block text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E50914]"
+        >
+          {posterUrl ? (
+            <img
+              src={posterUrl}
+              alt={`${title} poster`}
+              loading="lazy"
+              referrerPolicy="no-referrer"
+              onError={() => setImgFailed(true)}
+              className="w-full h-full object-cover"
+            />
+          ) : (
+            <div className="w-full h-full flex flex-col items-center justify-center p-4 text-center bg-gradient-to-br from-[#1C1C22] via-[#121216] to-[#0A0A0D]">
+              {mediaType === 'tv' ? (
+                <Tv className="w-8 h-8 text-zinc-500 mb-2" />
+              ) : (
+                <Film className="w-8 h-8 text-zinc-500 mb-2" />
+              )}
+              <span className="text-xs font-medium text-zinc-300 line-clamp-3">{title}</span>
+            </div>
+          )}
+
+          {/* Hover Scrim */}
+          <div
+            aria-hidden="true"
+            className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-200 pointer-events-none"
+          />
+        </button>
+
+        {/* Quick Desktop Hover Actions */}
+        {(onPlay || onToggleWatchlist) && (
+          <div className="hidden md:flex items-center gap-2 absolute bottom-3 left-3 right-3 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-200 z-10">
+            {onPlay && (
+              <button
+                type="button"
+                tabIndex={-1}
+                data-tv-skip="true"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onPlay();
+                }}
+                aria-label={`Play ${title}`}
+                className="flex-1 h-9 px-3 rounded-lg bg-[#E50914] hover:bg-[#F40A17] text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+              >
+                <Play className="w-3.5 h-3.5 fill-current" />
+                <span>Play</span>
+              </button>
+            )}
+            {onToggleWatchlist && (
+              <button
+                type="button"
+                tabIndex={-1}
+                data-tv-skip="true"
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onToggleWatchlist();
+                }}
+                aria-label={inWatchlist ? `Remove ${title} from My List` : `Add ${title} to My List`}
+                className="w-9 h-9 rounded-lg bg-[#141418]/90 hover:bg-[#1F1F26] border border-white/15 text-white flex items-center justify-center transition-colors cursor-pointer shrink-0"
+              >
+                {inWatchlist ? <Check className="w-4 h-4 text-[#E50914]" /> : <Bookmark className="w-4 h-4" />}
+              </button>
+            )}
+          </div>
+        )}
+
+        {/* Continue Watching Progress Bar */}
+        {hasProgress && (
+          <div className="absolute bottom-0 left-0 right-0 h-1 bg-white/20 z-20" aria-label={`${Math.round(progressPercentage)}% watched`}>
+            <div
+              className="h-full bg-[#E50914]"
+              style={{ width: `${Math.max(4, Math.min(100, progressPercentage))}%` }}
+            />
+          </div>
+        )}
+      </div>
+
+      {/* Unboxed Clean Card Metadata */}
+      <button
+        type="button"
+        tabIndex={-1}
+        data-tv-skip="true"
+        onClick={onSelect}
+        className="mt-2.5 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E50914] rounded-sm"
+      >
+        <h3 className="text-sm font-semibold text-zinc-100 group-hover:text-white transition-colors truncate">
+          {title}
+        </h3>
+        <div className="mt-0.5 flex items-center gap-1.5 text-xs text-zinc-400 tabular-nums truncate">
+          {subtitleOverride ? (
+            <span className="truncate">{subtitleOverride}</span>
+          ) : (
+            <>
+              <span>{releaseYear || 'TBA'}</span>
+              <span aria-hidden="true">·</span>
+              <span>{mediaType === 'tv' ? 'Series' : 'Film'}</span>
+              {formattedRating && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>{formattedRating}</span>
+                </>
+              )}
+            </>
+          )}
+        </div>
+      </button>
+    </article>
+  );
+}

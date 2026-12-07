@@ -1,0 +1,279 @@
+name: Build Fire TV Stick APK
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - 'firestick-android/**'
+      - '.github/workflows/build-firestick-apk.yml'
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: 'Version increment type'
+        required: false
+        default: 'patch'
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+
+permissions:
+  contents: write
+
+concurrency:
+  group: firestick-apk-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  build-and-release-apk:
+    name: Build, Sign & Publish Fire TV APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Validate permanent signing secrets
+        working-directory: firestick-android
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          KEY_PASS: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ] || [ -z "$KEYSTORE_PASS" ] || [ -z "$KEY_ALIAS" ] || [ -z "$KEY_PASS" ]; then
+            echo "::error::Missing permanent Android signing keystore secrets."
+            echo "Configure ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, ANDROID_KEY_ALIAS, and ANDROID_KEY_PASSWORD in GitHub repository Secrets."
+            echo "Never generate a temporary signing key—Fire TV updates require the same permanent certificate."
+            exit 1
+          fi
+
+          echo "$KEYSTORE_B64" | base64 --decode > release.keystore
+          if [ ! -s release.keystore ]; then
+            echo "::error::Decoded release.keystore is empty or invalid."
+            exit 1
+          fi
+
+          printf 'storeFile=release.keystore\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+            "$KEYSTORE_PASS" "$KEY_ALIAS" "$KEY_PASS" > keystore.properties
+
+      - name: Compute next monotonic versionCode and versionName
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUMP_TYPE: ${{ github.event.inputs.bump || 'patch' }}
+        run: |
+          git fetch --tags --force || true
+
+          read_prop() {
+            grep -E "^$1=" firestick-android/version.properties | head -n 1 | cut -d'=' -f2- | tr -d '\r[:space:]'
+          }
+
+          VERSION_MAJOR=$(read_prop VERSION_MAJOR)
+          VERSION_MINOR=$(read_prop VERSION_MINOR)
+          VERSION_PATCH=$(read_prop VERSION_PATCH)
+          VERSION_CODE=$(read_prop VERSION_CODE)
+          VERSION_MAJOR=${VERSION_MAJOR:-1}
+          VERSION_MINOR=${VERSION_MINOR:-0}
+          VERSION_PATCH=${VERSION_PATCH:-0}
+          VERSION_CODE=${VERSION_CODE:-1}
+
+          LATEST_JSON=$(gh api "repos/${{ github.repository }}/releases/latest" 2>/dev/null || echo "")
+          LATEST_TAG=""
+          LATEST_CODE=0
+          PREV_CERT_SHA256=""
+
+          if [ -n "$LATEST_JSON" ]; then
+            LATEST_TAG=$(echo "$LATEST_JSON" | jq -r '.tag_name // empty')
+            LATEST_CODE=$(echo "$LATEST_JSON" | jq -r '.body // ""' | sed -n 's/^Version Code:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | head -n 1)
+            PREV_CERT_SHA256=$(echo "$LATEST_JSON" | jq -r '.body // ""' | sed -n 's/^Signing Cert SHA-256:[[:space:]]*\([a-fA-F0-9]\{64\}\).*/\1/p' | head -n 1)
+            LATEST_CODE=${LATEST_CODE:-0}
+          fi
+
+          HIGHEST_TAG=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n 1 || true)
+          if [ -z "$LATEST_TAG" ]; then
+            LATEST_TAG="$HIGHEST_TAG"
+          fi
+
+          TAG_COUNT=$(git tag -l 'v[0-9]*.[0-9]*.[0-9]*' | wc -l | tr -d '[:space:]')
+          TAG_COUNT=${TAG_COUNT:-0}
+
+          if [ -z "$LATEST_TAG" ] && [ "$TAG_COUNT" -eq 0 ]; then
+            NEXT_NAME="${VERSION_MAJOR}.${VERSION_MINOR}.${VERSION_PATCH}"
+            NEXT_CODE="${VERSION_CODE}"
+          else
+            REF_TAG="${HIGHEST_TAG:-$LATEST_TAG}"
+            CLEAN_VER="${REF_TAG#v}"
+            IFS='.' read -r CUR_MAJOR CUR_MINOR CUR_PATCH <<< "${CLEAN_VER%%-*}"
+            CUR_MAJOR=${CUR_MAJOR:-${VERSION_MAJOR}}
+            CUR_MINOR=${CUR_MINOR:-${VERSION_MINOR}}
+            CUR_PATCH=${CUR_PATCH:-${VERSION_PATCH}}
+
+            case "$BUMP_TYPE" in
+              major)
+                CUR_MAJOR=$((CUR_MAJOR + 1))
+                CUR_MINOR=0
+                CUR_PATCH=0
+                ;;
+              minor)
+                CUR_MINOR=$((CUR_MINOR + 1))
+                CUR_PATCH=0
+                ;;
+              *)
+                CUR_PATCH=$((CUR_PATCH + 1))
+                ;;
+            esac
+
+            NEXT_NAME="${CUR_MAJOR}.${CUR_MINOR}.${CUR_PATCH}"
+
+            # Enforce strict monotonic floor even if Version Code metadata was missing from a previous release
+            MIN_FLOOR=$((VERSION_CODE + TAG_COUNT))
+            NEXT_CODE=$((LATEST_CODE + 1))
+            if [ "$NEXT_CODE" -lt "$MIN_FLOOR" ]; then
+              NEXT_CODE="$MIN_FLOOR"
+            fi
+            if [ "$NEXT_CODE" -le "$VERSION_CODE" ]; then
+              NEXT_CODE=$((VERSION_CODE + 1))
+            fi
+          fi
+
+          # Ensure both tag and release are strictly unused before building
+          while git rev-parse "v${NEXT_NAME}" >/dev/null 2>&1 || gh release view "v${NEXT_NAME}" >/dev/null 2>&1; do
+            IFS='.' read -r M N P <<< "$NEXT_NAME"
+            P=$((P + 1))
+            NEXT_NAME="${M}.${N}.${P}"
+            NEXT_CODE=$((NEXT_CODE + 1))
+          done
+
+          echo "version_name=$NEXT_NAME" >> "$GITHUB_OUTPUT"
+          echo "version_code=$NEXT_CODE" >> "$GITHUB_OUTPUT"
+          echo "prev_cert_sha256=$PREV_CERT_SHA256" >> "$GITHUB_OUTPUT"
+          echo "Next release: v${NEXT_NAME} (versionCode=${NEXT_CODE})"
+
+      - name: Run Android unit tests
+        working-directory: firestick-android
+        run: |
+          gradle test \
+            -PappVersionCode="${{ steps.version.outputs.version_code }}" \
+            -PappVersionName="${{ steps.version.outputs.version_name }}" \
+            -PgithubRepo="${{ github.repository }}" \
+            --no-daemon
+
+      - name: Build signed release APK
+        working-directory: firestick-android
+        run: |
+          gradle assembleRelease \
+            -PappVersionCode="${{ steps.version.outputs.version_code }}" \
+            -PappVersionName="${{ steps.version.outputs.version_name }}" \
+            -PgithubRepo="${{ github.repository }}" \
+            -PrequireReleaseSigning=true \
+            --no-daemon
+
+      - name: Verify APK signature, certificate consistency, and checksum
+        id: package
+        env:
+          EXPECTED_CERT_SHA256: ${{ secrets.ANDROID_SIGNING_CERT_SHA256 }}
+          PREV_CERT_SHA256: ${{ steps.version.outputs.prev_cert_sha256 }}
+        run: |
+          mkdir -p dist-apk
+          APK_PATH=$(find firestick-android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          if [ -z "$APK_PATH" ]; then
+            echo "::error::Release APK was not generated."
+            exit 1
+          fi
+
+          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name "apksigner" | sort -V | tail -n 1)
+          if [ -z "$APKSIGNER" ]; then
+            echo "::error::apksigner not found in ANDROID_HOME/build-tools."
+            exit 1
+          fi
+
+          SIGN_OUTPUT=$("$APKSIGNER" verify --verbose --print-certs "$APK_PATH")
+          echo "$SIGN_OUTPUT"
+
+          CERT_SHA256=$(echo "$SIGN_OUTPUT" | sed -n 's/.*Signer #1 certificate SHA-256 digest:[[:space:]]*\([a-fA-F0-9]\{64\}\).*/\1/p' | head -n 1 | tr '[:upper:]' '[:lower:]')
+          if [ -z "$CERT_SHA256" ]; then
+            echo "::error::Could not extract Signer #1 SHA-256 certificate digest."
+            exit 1
+          fi
+
+          if [ -n "$EXPECTED_CERT_SHA256" ]; then
+            NORM_EXP=$(echo "$EXPECTED_CERT_SHA256" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]:')
+            if [ "$CERT_SHA256" != "$NORM_EXP" ]; then
+              echo "::error::Signing certificate SHA-256 ($CERT_SHA256) does not match ANDROID_SIGNING_CERT_SHA256 ($NORM_EXP)."
+              exit 1
+            fi
+          fi
+
+          if [ -n "$PREV_CERT_SHA256" ]; then
+            NORM_PREV=$(echo "$PREV_CERT_SHA256" | tr '[:upper:]' '[:lower:]')
+            if [ "$CERT_SHA256" != "$NORM_PREV" ]; then
+              echo "::error::Signing certificate ($CERT_SHA256) does not match previous release certificate ($NORM_PREV). Refusing to break in-place updates."
+              exit 1
+            fi
+          fi
+
+          cp "$APK_PATH" dist-apk/Marquee-FireTV-release.apk
+          SHA256=$(sha256sum dist-apk/Marquee-FireTV-release.apk | awk '{print $1}')
+          echo "$SHA256  Marquee-FireTV-release.apk" > dist-apk/Marquee-FireTV-release.apk.sha256
+          echo "sha256=$SHA256" >> "$GITHUB_OUTPUT"
+          echo "cert_sha256=$CERT_SHA256" >> "$GITHUB_OUTPUT"
+          ls -lh dist-apk/
+
+      - name: Upload Firestick APK workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: Marquee-FireTV-APK
+          path: |
+            dist-apk/Marquee-FireTV-release.apk
+            dist-apk/Marquee-FireTV-release.apk.sha256
+          retention-days: 90
+
+      - name: Publish versioned GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NEXT_NAME: ${{ steps.version.outputs.version_name }}
+          NEXT_CODE: ${{ steps.version.outputs.version_code }}
+          APK_SHA256: ${{ steps.package.outputs.sha256 }}
+          CERT_SHA256: ${{ steps.package.outputs.cert_sha256 }}
+        run: |
+          TAG="v${NEXT_NAME}"
+          printf '%s\n' \
+            "## Marquee Movies TV - Fire TV Stick (${TAG})" \
+            "" \
+            "Version Name: ${NEXT_NAME}" \
+            "Version Code: ${NEXT_CODE}" \
+            "Package ID: com.marquee.firetv" \
+            "SHA-256: ${APK_SHA256}" \
+            "Signing Cert SHA-256: ${CERT_SHA256}" \
+            "" \
+            "### Installation / Update" \
+            "- Existing users can update directly from the in-app update prompt or **Menu -> Check for Updates**." \
+            "- Fresh installs can sideload \`Marquee-FireTV-release.apk\` using the **Downloader** app on Amazon Fire TV." \
+            > release_notes.md
+
+          gh release create "$TAG" \
+            dist-apk/Marquee-FireTV-release.apk \
+            dist-apk/Marquee-FireTV-release.apk.sha256 \
+            --target "${{ github.sha }}" \
+            --title "Marquee Fire TV ${TAG}" \
+            --notes-file release_notes.md \
+            --latest

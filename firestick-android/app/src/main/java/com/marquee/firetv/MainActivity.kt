@@ -1,0 +1,736 @@
+package com.marquee.firetv
+
+import android.annotation.SuppressLint
+import android.graphics.Bitmap
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.Message
+import android.view.KeyEvent
+import android.view.View
+import android.view.WindowManager
+import android.webkit.CookieManager
+import android.webkit.WebChromeClient
+import android.webkit.WebResourceError
+import android.webkit.WebResourceRequest
+import android.webkit.WebSettings
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.widget.Button
+import android.widget.FrameLayout
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.TextView
+import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
+import androidx.appcompat.app.AlertDialog
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
+import com.marquee.firetv.update.ApkUpdateInstaller
+import com.marquee.firetv.update.GitHubReleaseChecker
+import com.marquee.firetv.update.InstallLaunchResult
+import com.marquee.firetv.update.ReleaseUpdateInfo
+import com.marquee.firetv.update.UpdateCheckResult
+import com.marquee.firetv.update.UpdatePreferences
+import com.marquee.firetv.update.UpdatePreparationResult
+import java.io.File
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+
+class MainActivity : AppCompatActivity() {
+
+    private enum class MediaAction(val jsName: String) {
+        TOGGLE("toggle"),
+        FORWARD("forward"),
+        REWIND("rewind")
+    }
+
+    private lateinit var webView: WebView
+    private lateinit var fullscreenContainer: FrameLayout
+    private lateinit var splashOverlay: LinearLayout
+    private lateinit var errorOverlay: LinearLayout
+    private lateinit var errorMessage: TextView
+    private lateinit var btnRetry: Button
+    private lateinit var btnGoHome: Button
+
+    private lateinit var updatePrefs: UpdatePreferences
+    private lateinit var apkInstaller: ApkUpdateInstaller
+    private val updateExecutor = Executors.newSingleThreadExecutor()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val splashFallbackRunnable = Runnable { dismissSplash() }
+
+    private var customView: View? = null
+    private var customViewCallback: WebChromeClient.CustomViewCallback? = null
+    private var initialSplashDismissed = false
+    private var lastBackPressedAt = 0L
+
+    private var updatePromptDialog: AlertDialog? = null
+    private var downloadDialog: AlertDialog? = null
+    private var activeDownloadCancelFlag: AtomicBoolean? = null
+    private var hasTriggeredStartupUpdateCheck = false
+
+    private val startUrl: String = BuildConfig.START_URL
+
+    private val allowedMainFrameHosts = setOf(
+        "marquee-movies-tv-streaming.ai.studio",
+        "accounts.google.com",
+        "accounts.youtube.com"
+    )
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        setContentView(R.layout.activity_main)
+
+        applyImmersiveFullscreen()
+
+        webView = findViewById(R.id.webView)
+        fullscreenContainer = findViewById(R.id.fullscreenContainer)
+        splashOverlay = findViewById(R.id.splashOverlay)
+        errorOverlay = findViewById(R.id.errorOverlay)
+        errorMessage = findViewById(R.id.errorMessage)
+        btnRetry = findViewById(R.id.btnRetry)
+        btnGoHome = findViewById(R.id.btnGoHome)
+
+        updatePrefs = UpdatePreferences(this)
+        apkInstaller = ApkUpdateInstaller(this)
+
+        btnRetry.setOnClickListener {
+            errorOverlay.visibility = View.GONE
+            webView.reload()
+            webView.requestFocus()
+        }
+
+        btnGoHome.setOnClickListener {
+            errorOverlay.visibility = View.GONE
+            webView.loadUrl(startUrl)
+            webView.requestFocus()
+        }
+
+        configureWebView()
+        registerBackNavigation()
+
+        mainHandler.postDelayed(splashFallbackRunnable, SPLASH_FALLBACK_TIMEOUT_MS)
+
+        if (savedInstanceState != null) {
+            webView.restoreState(savedInstanceState)
+        } else {
+            webView.loadUrl(startUrl)
+        }
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        webView.saveState(outState)
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            applyImmersiveFullscreen()
+        }
+    }
+
+    private fun applyImmersiveFullscreen() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller.hide(WindowInsetsCompat.Type.systemBars())
+
+        @Suppress("DEPRECATION")
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            window.decorView.systemUiVisibility = (
+                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                    or View.SYSTEM_UI_FLAG_FULLSCREEN
+                    or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                    or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                    or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                    or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+            )
+        }
+    }
+
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun configureWebView() {
+        val cookieManager = CookieManager.getInstance()
+        cookieManager.setAcceptCookie(true)
+        cookieManager.setAcceptThirdPartyCookies(webView, true)
+
+        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        webView.isFocusable = true
+        webView.isFocusableInTouchMode = true
+
+        webView.settings.apply {
+            javaScriptEnabled = true
+            domStorageEnabled = true
+            databaseEnabled = true
+            mediaPlaybackRequiresUserGesture = false
+            loadsImagesAutomatically = true
+            useWideViewPort = true
+            loadWithOverviewMode = true
+            javaScriptCanOpenWindowsAutomatically = false
+            setSupportMultipleWindows(true)
+            setSupportZoom(false)
+            builtInZoomControls = false
+            displayZoomControls = false
+            allowFileAccess = false
+            allowContentAccess = true
+            mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
+            cacheMode = WebSettings.LOAD_DEFAULT
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                safeBrowsingEnabled = true
+            }
+
+            // Strip "; wv" token so embedded video providers do not reject Android WebView
+            val defaultUa = userAgentString ?: ""
+            userAgentString = defaultUa.replace("; wv", "")
+        }
+
+        webView.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): Boolean {
+                val uri = request?.url ?: return false
+                val scheme = uri.scheme?.lowercase() ?: ""
+
+                // Block non-web schemes (intent://, market://, tel:, mailto:) triggered by embed ads
+                if (scheme != "http" && scheme != "https") {
+                    return true
+                }
+
+                // Allow embedded player iframes to load their documented player origins freely
+                if (!request.isForMainFrame) {
+                    return false
+                }
+
+                val host = uri.host?.lowercase() ?: ""
+                val isAllowedHost = allowedMainFrameHosts.any { allowed ->
+                    host == allowed || host.endsWith(".$allowed")
+                }
+
+                // Keep top-level navigation inside Marquee so third-party player popups cannot hijack the screen
+                return !isAllowedHost
+            }
+
+            override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
+                super.onPageStarted(view, url, favicon)
+                errorOverlay.visibility = View.GONE
+            }
+
+            override fun onPageFinished(view: WebView?, url: String?) {
+                super.onPageFinished(view, url)
+                dismissSplash()
+                webView.requestFocus()
+
+                if (!hasTriggeredStartupUpdateCheck) {
+                    hasTriggeredStartupUpdateCheck = true
+                    updateExecutor.execute {
+                        apkInstaller.cleanupOutdatedDownloads(BuildConfig.VERSION_CODE.toLong())
+                    }
+                    checkForUpdates(manualCheck = false)
+                }
+            }
+
+            override fun onReceivedError(
+                view: WebView?,
+                request: WebResourceRequest?,
+                error: WebResourceError?
+            ) {
+                super.onReceivedError(view, request, error)
+                if (request?.isForMainFrame == true) {
+                    dismissSplash()
+                    val reason = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        error?.description?.toString()
+                    } else {
+                        null
+                    }
+                    errorMessage.text = if (!reason.isNullOrBlank()) {
+                        getString(R.string.error_with_reason, reason)
+                    } else {
+                        getString(R.string.error_subtitle)
+                    }
+                    errorOverlay.visibility = View.VISIBLE
+                    btnRetry.requestFocus()
+                }
+            }
+        }
+
+        webView.webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView?, newProgress: Int) {
+                super.onProgressChanged(view, newProgress)
+                if (newProgress >= 85) {
+                    dismissSplash()
+                }
+            }
+
+            // Block window.open / target="_blank" popup windows from embedded video players
+            override fun onCreateWindow(
+                view: WebView?,
+                isDialog: Boolean,
+                isUserGesture: Boolean,
+                resultMsg: Message?
+            ): Boolean {
+                return false
+            }
+
+            override fun onShowCustomView(view: View?, callback: CustomViewCallback?) {
+                if (view == null) return
+                if (customView != null) {
+                    callback?.onCustomViewHidden()
+                    return
+                }
+
+                customView = view
+                customViewCallback = callback
+
+                fullscreenContainer.addView(
+                    view,
+                    FrameLayout.LayoutParams(
+                        FrameLayout.LayoutParams.MATCH_PARENT,
+                        FrameLayout.LayoutParams.MATCH_PARENT
+                    )
+                )
+                fullscreenContainer.visibility = View.VISIBLE
+                webView.visibility = View.GONE
+                fullscreenContainer.requestFocus()
+                applyImmersiveFullscreen()
+            }
+
+            override fun onHideCustomView() {
+                exitHtmlFullscreen()
+            }
+        }
+    }
+
+    private fun isCurrentlyWatchingVideo(): Boolean {
+        if (customView != null) return true
+        val currentUrl = webView.url ?: return false
+        return currentUrl.contains("/watch/")
+    }
+
+    private fun checkForUpdates(manualCheck: Boolean) {
+        val repoSlug = BuildConfig.GITHUB_REPO.trim()
+        if (repoSlug.isEmpty()) {
+            if (manualCheck) {
+                Toast.makeText(
+                    this,
+                    R.string.update_unavailable,
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+            return
+        }
+
+        if (manualCheck) {
+            Toast.makeText(this, R.string.update_checking, Toast.LENGTH_SHORT).show()
+        }
+
+        updateExecutor.execute {
+            val checker = GitHubReleaseChecker(
+                githubRepo = repoSlug,
+                installedVersionCode = BuildConfig.VERSION_CODE,
+                installedVersionName = BuildConfig.VERSION_NAME
+            )
+            val result = checker.checkForUpdate()
+
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+
+                when (result) {
+                    is UpdateCheckResult.UpToDate -> {
+                        if (manualCheck) {
+                            Toast.makeText(
+                                this,
+                                getString(R.string.update_up_to_date, BuildConfig.VERSION_NAME),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                    is UpdateCheckResult.Error -> {
+                        if (manualCheck) {
+                            Toast.makeText(
+                                this,
+                                R.string.update_unavailable,
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                    is UpdateCheckResult.UpdateAvailable -> {
+                        val update = result.info
+                        if (!manualCheck) {
+                            if (updatePrefs.isVersionDismissed(update.versionName)) {
+                                return@runOnUiThread
+                            }
+                            // Never interrupt active movie or TV episode playback
+                            if (isCurrentlyWatchingVideo()) {
+                                return@runOnUiThread
+                            }
+                        }
+                        showUpdatePromptDialog(update)
+                    }
+                }
+            }
+        }
+    }
+
+    private fun showUpdatePromptDialog(update: ReleaseUpdateInfo) {
+        if (updatePromptDialog?.isShowing == true || downloadDialog?.isShowing == true) {
+            return
+        }
+
+        val message = getString(
+            R.string.update_available_message,
+            BuildConfig.VERSION_NAME,
+            update.versionName
+        )
+
+        val dialog = AlertDialog.Builder(this, R.style.Theme_Marquee_Dialog)
+            .setTitle(R.string.update_available_title)
+            .setMessage(message)
+            .setCancelable(true)
+            .setPositiveButton(R.string.update_now) { _, _ ->
+                startUpdateDownload(update)
+            }
+            .setNegativeButton(R.string.update_later) { _, _ ->
+                updatePrefs.markVersionDismissed(update.versionName)
+            }
+            .create()
+
+        updatePromptDialog = dialog
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE)?.requestFocus()
+    }
+
+    private fun startUpdateDownload(update: ReleaseUpdateInfo) {
+        val cancelFlag = AtomicBoolean(false)
+        activeDownloadCancelFlag = cancelFlag
+
+        val padding = (24 * resources.displayMetrics.density).toInt()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(padding, padding, padding, padding / 2)
+        }
+        val statusText = TextView(this).apply {
+            text = getString(R.string.update_downloading_indeterminate)
+            textSize = 15f
+            setTextColor(0xFFFFFFFF.toInt())
+        }
+        val progressBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            isIndeterminate = update.apkSizeBytes <= 0
+            max = 100
+            progress = 0
+        }
+        val barParams = LinearLayout.LayoutParams(
+            LinearLayout.LayoutParams.MATCH_PARENT,
+            LinearLayout.LayoutParams.WRAP_CONTENT
+        ).apply {
+            topMargin = (14 * resources.displayMetrics.density).toInt()
+        }
+        container.addView(statusText)
+        container.addView(progressBar, barParams)
+
+        val dialog = AlertDialog.Builder(this, R.style.Theme_Marquee_Dialog)
+            .setTitle(getString(R.string.update_downloading_title, update.versionName))
+            .setView(container)
+            .setCancelable(false)
+            .setNegativeButton(R.string.update_cancel) { _, _ ->
+                cancelFlag.set(true)
+            }
+            .create()
+
+        downloadDialog = dialog
+        dialog.show()
+        dialog.getButton(AlertDialog.BUTTON_NEGATIVE)?.requestFocus()
+
+        updateExecutor.execute {
+            val result = apkInstaller.downloadAndVerify(update, cancelFlag) { percent ->
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    progressBar.isIndeterminate = false
+                    progressBar.progress = percent
+                    statusText.text = getString(R.string.update_downloading_progress, percent)
+                }
+            }
+
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                downloadDialog?.dismiss()
+                downloadDialog = null
+                activeDownloadCancelFlag = null
+
+                when (result) {
+                    is UpdatePreparationResult.ReadyToInstall -> {
+                        launchUpdateInstaller(
+                            apkFile = result.apkFile,
+                            targetVersionName = update.versionName,
+                            targetVersionCode = result.archiveVersionCode
+                        )
+                    }
+                    is UpdatePreparationResult.Failed -> {
+                        val failedDialog = AlertDialog.Builder(this, R.style.Theme_Marquee_Dialog)
+                            .setTitle(R.string.update_failed_title)
+                            .setMessage(result.message)
+                            .setPositiveButton(android.R.string.ok, null)
+                            .create()
+                        failedDialog.show()
+                        failedDialog.getButton(AlertDialog.BUTTON_POSITIVE)?.requestFocus()
+                    }
+                    is UpdatePreparationResult.Cancelled -> {
+                        // User cancelled cleanly; existing app stays untouched
+                    }
+                }
+            }
+        }
+    }
+
+    private fun launchUpdateInstaller(
+        apkFile: File,
+        targetVersionName: String,
+        targetVersionCode: Long
+    ) {
+        when (val launch = apkInstaller.launchSystemInstaller(apkFile)) {
+            is InstallLaunchResult.Launched -> {
+                updatePrefs.clearPendingInstall()
+            }
+            is InstallLaunchResult.NeedsInstallPermission -> {
+                updatePrefs.savePendingInstall(
+                    apkPath = apkFile.absolutePath,
+                    versionName = targetVersionName,
+                    versionCode = targetVersionCode
+                )
+                val permDialog = AlertDialog.Builder(this, R.style.Theme_Marquee_Dialog)
+                    .setTitle(R.string.update_permission_title)
+                    .setMessage(getString(R.string.update_permission_message, targetVersionName))
+                    .setPositiveButton(R.string.update_open_settings) { _, _ ->
+                        val launched = apkInstaller.tryLaunchInstallPermissionSettings()
+                        if (!launched) {
+                            updatePrefs.clearPendingInstall()
+                            val manualDialog = AlertDialog.Builder(this, R.style.Theme_Marquee_Dialog)
+                                .setTitle(R.string.update_permission_manual_title)
+                                .setMessage(R.string.update_permission_manual_message)
+                                .setPositiveButton(android.R.string.ok, null)
+                                .create()
+                            manualDialog.show()
+                            manualDialog.getButton(AlertDialog.BUTTON_POSITIVE)?.requestFocus()
+                        }
+                    }
+                    .setNegativeButton(R.string.update_later) { _, _ ->
+                        updatePrefs.clearPendingInstall()
+                    }
+                    .create()
+                permDialog.show()
+                permDialog.getButton(AlertDialog.BUTTON_POSITIVE)?.requestFocus()
+            }
+            is InstallLaunchResult.Failed -> {
+                updatePrefs.clearPendingInstall()
+                val failDialog = AlertDialog.Builder(this, R.style.Theme_Marquee_Dialog)
+                    .setTitle(R.string.update_failed_title)
+                    .setMessage(launch.message)
+                    .setPositiveButton(android.R.string.ok, null)
+                    .create()
+                failDialog.show()
+                failDialog.getButton(AlertDialog.BUTTON_POSITIVE)?.requestFocus()
+            }
+        }
+    }
+
+    private fun exitHtmlFullscreen() {
+        val view = customView ?: return
+        fullscreenContainer.removeView(view)
+        fullscreenContainer.visibility = View.GONE
+        webView.visibility = View.VISIBLE
+        customViewCallback?.onCustomViewHidden()
+        customView = null
+        customViewCallback = null
+        webView.requestFocus()
+        applyImmersiveFullscreen()
+    }
+
+    private fun dismissSplash() {
+        mainHandler.removeCallbacks(splashFallbackRunnable)
+        if (initialSplashDismissed) return
+        initialSplashDismissed = true
+        splashOverlay.animate()
+            .alpha(0f)
+            .setDuration(220)
+            .withEndAction {
+                splashOverlay.visibility = View.GONE
+            }
+            .start()
+    }
+
+    private fun registerBackNavigation() {
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                when {
+                    customView != null -> {
+                        exitHtmlFullscreen()
+                    }
+                    errorOverlay.visibility == View.VISIBLE && webView.canGoBack() -> {
+                        errorOverlay.visibility = View.GONE
+                        webView.goBack()
+                    }
+                    webView.canGoBack() -> {
+                        webView.goBack()
+                    }
+                    else -> {
+                        val now = System.currentTimeMillis()
+                        if (now - lastBackPressedAt < 2000L) {
+                            finish()
+                        } else {
+                            lastBackPressedAt = now
+                            Toast.makeText(
+                                this@MainActivity,
+                                getString(R.string.press_back_again_to_exit),
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                    }
+                }
+            }
+        })
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_MENU -> {
+                    showFireTvMenu()
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+                KeyEvent.KEYCODE_MEDIA_PLAY,
+                KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                    dispatchMediaActionToPlayer(MediaAction.TOGGLE)
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                    dispatchMediaActionToPlayer(MediaAction.FORWARD)
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                    dispatchMediaActionToPlayer(MediaAction.REWIND)
+                    return true
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    private fun dispatchMediaActionToPlayer(action: MediaAction) {
+        val script = """
+            (function() {
+              var v = document.querySelector('video');
+              if (v) {
+                if ('${action.jsName}' === 'toggle') {
+                  if (v.paused) { v.play().catch(function(){}); } else { v.pause(); }
+                } else if ('${action.jsName}' === 'forward') {
+                  v.currentTime = Math.min(v.duration || v.currentTime + 10, v.currentTime + 10);
+                } else if ('${action.jsName}' === 'rewind') {
+                  v.currentTime = Math.max(0, v.currentTime - 10);
+                }
+              }
+            })();
+        """.trimIndent()
+        webView.evaluateJavascript(script, null)
+    }
+
+    private fun showFireTvMenu() {
+        val items = arrayOf(
+            getString(R.string.menu_home),
+            getString(R.string.menu_search),
+            getString(R.string.menu_reload),
+            getString(R.string.menu_check_updates),
+            getString(R.string.menu_clear_cache),
+            getString(R.string.menu_exit)
+        )
+
+        val menuDialog = AlertDialog.Builder(this, R.style.Theme_Marquee_Dialog)
+            .setTitle("${getString(R.string.app_name)} (v${BuildConfig.VERSION_NAME})")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> {
+                        errorOverlay.visibility = View.GONE
+                        webView.loadUrl(startUrl)
+                        webView.requestFocus()
+                    }
+                    1 -> {
+                        errorOverlay.visibility = View.GONE
+                        val searchUrl = Uri.parse(startUrl).buildUpon().appendPath("search").build().toString()
+                        webView.loadUrl(searchUrl)
+                        webView.requestFocus()
+                    }
+                    2 -> {
+                        errorOverlay.visibility = View.GONE
+                        webView.reload()
+                        webView.requestFocus()
+                    }
+                    3 -> {
+                        checkForUpdates(manualCheck = true)
+                    }
+                    4 -> {
+                        errorOverlay.visibility = View.GONE
+                        webView.clearCache(true)
+                        webView.reload()
+                        webView.requestFocus()
+                        Toast.makeText(this, R.string.cache_cleared, Toast.LENGTH_SHORT).show()
+                    }
+                    5 -> finish()
+                }
+            }
+            .setNegativeButton(R.string.menu_close, null)
+            .create()
+        menuDialog.show()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        webView.onResume()
+        applyImmersiveFullscreen()
+
+        val pending = updatePrefs.getPendingInstall()
+        if (pending != null &&
+            Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            packageManager.canRequestPackageInstalls()
+        ) {
+            val apkFile = File(pending.apkPath)
+            updatePrefs.clearPendingInstall()
+            updateExecutor.execute {
+                val ready = apkInstaller.isApkReadyAndTrusted(apkFile)
+                runOnUiThread {
+                    if (isFinishing || isDestroyed) return@runOnUiThread
+                    if (ready) {
+                        launchUpdateInstaller(apkFile, pending.versionName, pending.versionCode)
+                    }
+                }
+            }
+        }
+    }
+
+    override fun onPause() {
+        webView.onPause()
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        mainHandler.removeCallbacks(splashFallbackRunnable)
+        activeDownloadCancelFlag?.set(true)
+        updatePromptDialog?.dismiss()
+        downloadDialog?.dismiss()
+        updateExecutor.shutdownNow()
+        customViewCallback?.onCustomViewHidden()
+        webView.stopLoading()
+        webView.destroy()
+        super.onDestroy()
+    }
+
+    companion object {
+        private const val SPLASH_FALLBACK_TIMEOUT_MS = 6000L
+    }
+}

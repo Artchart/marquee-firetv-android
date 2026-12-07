@@ -1,0 +1,6 @@
+<resources>
+    <color name="marquee_bg">#08080A</color>
+    <color name="marquee_surface">#141418</color>
+    <color name="marquee_red">#E50914</color>
+    <color name="marquee_red_bright">#F40A17</color>
+</resources>
