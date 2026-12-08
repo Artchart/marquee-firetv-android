@@ -3,6 +3,7 @@ import type { EpisodeProgressEntry, MediaType, ProviderId, WatchProgressItem } f
 
 const STORAGE_KEY = 'marquee_watch_history_v1';
 const VIDLINK_ORIGIN = 'https://vidlink.pro';
+const VIDUKI_ORIGIN = 'https://www.viduki.net';
 
 function computePercentage(watched: number, total: number): number {
   if (!Number.isFinite(watched) || !Number.isFinite(total) || total <= 0) return 0;
@@ -261,7 +262,13 @@ export function useWatchProgress() {
 
   useEffect(() => {
     const handleMessage = (event: MessageEvent) => {
-      if (event.origin !== VIDLINK_ORIGIN) return;
+      const providerId: ProviderId | null =
+        event.origin === VIDLINK_ORIGIN
+          ? 'vidlink'
+          : event.origin === VIDUKI_ORIGIN
+            ? 'viduki'
+            : null;
+      if (!providerId) return;
       if (!event.data || typeof event.data !== 'object') return;
 
       const message = event.data as { type?: string; data?: unknown };
@@ -300,13 +307,13 @@ export function useWatchProgress() {
           const episodeProgress = normalizeEpisodeMap(
             entry.show_progress,
             existing?.episodeProgress ?? {},
-            'vidlink'
+            providerId
           );
 
           const nextItem: WatchProgressItem = {
             tmdbId,
             type,
-            providerId: 'vidlink',
+            providerId,
             title: (entry.title || entry.name || existing?.title || 'Untitled').trim(),
             posterPath: entry.poster_path ?? existing?.posterPath ?? null,
             backdropPath: entry.backdrop_path ?? existing?.backdropPath ?? null,

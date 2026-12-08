@@ -35,7 +35,7 @@ export function ProviderSelector({
           role="radiogroup"
           aria-label="Video playback providers"
           data-tv-row="providers"
-          className="flex items-center gap-2 overflow-x-auto no-scrollbar py-1 px-0.5"
+          className="flex items-center gap-2 overflow-x-auto no-scrollbar py-2.5 px-2 -mx-2"
         >
           {enabledProviders.map((provider) => {
             const isSelected = provider.id === selectedProviderId;

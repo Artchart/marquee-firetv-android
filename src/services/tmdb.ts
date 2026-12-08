@@ -42,8 +42,41 @@ export class ApiError extends Error {
 }
 
 const inflightRequests = new Map<string, Promise<unknown>>();
+const clientResponseCache = new Map<string, { data: unknown; expiresAt: number }>();
+const MAX_CLIENT_CACHE_ENTRIES = 250;
+const DEFAULT_CLIENT_CACHE_TTL_MS = 5 * 60 * 1000;
 
-async function apiGet<T>(url: string, signal?: AbortSignal): Promise<T> {
+function getClientCached<T>(key: string): T | null {
+  const entry = clientResponseCache.get(key);
+  if (!entry) return null;
+  if (Date.now() > entry.expiresAt) {
+    clientResponseCache.delete(key);
+    return null;
+  }
+  return entry.data as T;
+}
+
+function setClientCached(key: string, data: unknown, ttlMs: number): void {
+  if (ttlMs <= 0) return;
+  if (clientResponseCache.size >= MAX_CLIENT_CACHE_ENTRIES) {
+    const firstKey = clientResponseCache.keys().next().value;
+    if (firstKey) clientResponseCache.delete(firstKey);
+  }
+  clientResponseCache.set(key, { data, expiresAt: Date.now() + ttlMs });
+}
+
+async function apiGet<T>(
+  url: string,
+  signal?: AbortSignal,
+  cacheTtlMs = DEFAULT_CLIENT_CACHE_TTL_MS
+): Promise<T> {
+  if (cacheTtlMs > 0) {
+    const cached = getClientCached<T>(url);
+    if (cached !== null) {
+      return cached;
+    }
+  }
+
   if (!signal) {
     const existing = inflightRequests.get(url);
     if (existing) {
@@ -64,6 +97,7 @@ async function apiGet<T>(url: string, signal?: AbortSignal): Promise<T> {
       throw new ApiError(response.status, code, message);
     }
 
+    setClientCached(url, payload, cacheTtlMs);
     return payload as T;
   };
 
@@ -89,6 +123,7 @@ interface RawTmdbListItem {
   release_date?: string;
   first_air_date?: string;
   vote_average?: number;
+  original_language?: string;
   genre_ids?: number[];
 }
 
@@ -119,6 +154,7 @@ function normalizeSummary(item: RawTmdbListItem, forcedType?: MediaType): MediaS
     releaseDate,
     releaseYear,
     voteAverage: typeof item.vote_average === 'number' ? item.vote_average : 0,
+    originalLanguage: item.original_language?.trim().toLowerCase() || undefined,
     genreIds: Array.isArray(item.genre_ids) ? item.genre_ids : undefined,
   };
 }
@@ -174,9 +210,23 @@ export async function fetchTvCategory(
   return normalizePaginated(raw, 'tv');
 }
 
+export function getTodayIsoDate(): string {
+  return new Date().toISOString().slice(0, 10);
+}
+
+export interface DiscoverMediaOptions {
+  page?: number;
+  genreId?: number | null;
+  sortBy?: string;
+  originalLanguage?: string | null;
+  dateLte?: string;
+  dateGte?: string;
+  minVotes?: number;
+}
+
 export async function discoverMedia(
   mediaType: MediaType,
-  options: { page?: number; genreId?: number | null; sortBy?: string } = {}
+  options: DiscoverMediaOptions = {}
 ): Promise<PaginatedMediaResult> {
   const params = new URLSearchParams();
   params.set('page', String(options.page ?? 1));
@@ -186,12 +236,44 @@ export async function discoverMedia(
   if (options.sortBy) {
     params.set('sort_by', options.sortBy);
   }
+  if (options.originalLanguage && options.originalLanguage !== 'all') {
+    params.set('with_original_language', options.originalLanguage);
+  }
+  if (options.dateLte) {
+    params.set('date_lte', options.dateLte);
+  }
+  if (options.dateGte) {
+    params.set('date_gte', options.dateGte);
+  }
+  if (typeof options.minVotes === 'number' && options.minVotes >= 0) {
+    params.set('min_votes', String(options.minVotes));
+  }
   const raw = await apiGet<RawTmdbPaginatedResponse>(`/api/tmdb/discover/${mediaType}?${params.toString()}`);
   return normalizePaginated(raw, mediaType);
 }
 
+export async function fetchNewReleases(
+  mediaType: MediaType,
+  options: { page?: number; genreId?: number | null; originalLanguage?: string | null } = {}
+): Promise<PaginatedMediaResult> {
+  const minVotes =
+    options.originalLanguage === 'hi' ? 3 : mediaType === 'movie' ? 15 : 10;
+  return discoverMedia(mediaType, {
+    page: options.page ?? 1,
+    genreId: options.genreId,
+    originalLanguage: options.originalLanguage,
+    sortBy: mediaType === 'movie' ? 'primary_release_date.desc' : 'first_air_date.desc',
+    dateLte: getTodayIsoDate(),
+    minVotes,
+  });
+}
+
 export async function fetchGenres(mediaType: MediaType): Promise<Genre[]> {
-  const raw = await apiGet<{ genres?: Genre[] }>(`/api/tmdb/genres/${mediaType}`);
+  const raw = await apiGet<{ genres?: Genre[] }>(
+    `/api/tmdb/genres/${mediaType}`,
+    undefined,
+    60 * 60 * 1000
+  );
   return Array.isArray(raw.genres) ? raw.genres : [];
 }
 

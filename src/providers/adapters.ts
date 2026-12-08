@@ -405,6 +405,57 @@ const twoEmbedAdapter: VideoProviderAdapter = {
   },
 };
 
+const VIDUKI_SERVERS = [
+  { value: '1', label: 'API 1 · Multi Server' },
+  { value: '2', label: 'API 2 · Multi-Language (Hindi)', isHindiFocused: true },
+  { value: '3', label: 'API 3 · Multi Embeds' },
+  { value: '4', label: 'API 4 · Premium Embeds' },
+] as const;
+
+const vidukiAdapter: VideoProviderAdapter = {
+  id: 'viduki',
+  name: 'Viduki',
+  enabled: true,
+  status: 'enabled',
+  statusLabel: 'Active · Progress sync',
+  supportedTypes: ['movie', 'tv'],
+  allowedOrigin: 'https://www.viduki.net',
+  supportsProgressTracking: true,
+  audioCapabilities: {
+    hasNativeAudioMenu: true,
+    exposesAudioTracksApi: false,
+    exposesSeparateSourcesApi: true,
+    supportsResumeOnSwitch: false,
+  },
+  serverOptions: VIDUKI_SERVERS,
+  defaultServerOption: '1',
+  serverNote:
+    'API 1 auto-cascades across Viduki servers (including Hindi-tagged Chris, Wesker, and Grace inside the player). API 2 exposes separate dubbed streams when available (subject to CDN/VPN checks). Audio tracks and in-player servers are switched inside Viduki.',
+  embedConfig: DEFAULT_EMBED_CONFIG,
+  resolveMovieUrl: (tmdbId, options) => {
+    if (!isValidPositiveInt(tmdbId)) {
+      return { ok: false, error: 'Invalid TMDB movie ID.' };
+    }
+    const selected = options?.server;
+    const validServer = VIDUKI_SERVERS.find((s) => s.value === selected)?.value ?? '1';
+    return validateApprovedUrl(
+      `https://www.viduki.net/${validServer}/movie/${tmdbId}`,
+      'https://www.viduki.net'
+    );
+  },
+  resolveTvUrl: (tmdbId, season, episode, options) => {
+    if (!isValidPositiveInt(tmdbId) || !isValidPositiveInt(season) || !isValidPositiveInt(episode)) {
+      return { ok: false, error: 'Viduki requires valid positive season and episode numbers.' };
+    }
+    const selected = options?.server;
+    const validServer = VIDUKI_SERVERS.find((s) => s.value === selected)?.value ?? '1';
+    return validateApprovedUrl(
+      `https://www.viduki.net/${validServer}/tv/${tmdbId}/${season}/${episode}`,
+      'https://www.viduki.net'
+    );
+  },
+};
+
 export const VIDEO_PROVIDERS: readonly VideoProviderAdapter[] = [
   vidlinkAdapter,
   vidsrcAdapter,
@@ -416,6 +467,7 @@ export const VIDEO_PROVIDERS: readonly VideoProviderAdapter[] = [
   vidsrcpkAdapter,
   embedwaveAdapter,
   twoEmbedAdapter,
+  vidukiAdapter,
 ];
 
 export function getEnabledProviders(): VideoProviderAdapter[] {

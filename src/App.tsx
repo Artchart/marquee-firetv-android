@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
+import { BrowseCategoryPage } from './components/BrowseCategoryPage';
 import { CatalogPage } from './components/CatalogPage';
 import { ContinueWatching } from './components/ContinueWatching';
 import { Footer } from './components/FeedbackStates';
@@ -7,6 +8,7 @@ import { MobileNavigation } from './components/MobileNavigation';
 import { MovieDetails } from './components/MovieDetails';
 import { Navbar } from './components/Navbar';
 import { SearchBar } from './components/SearchBar';
+import { SettingsPage } from './components/SettingsPage';
 import { TVDetails } from './components/TVDetails';
 import { VideoPlayer } from './components/VideoPlayer';
 import { Watchlist } from './components/Watchlist';
@@ -17,8 +19,8 @@ import { useWatchProgress } from './hooks/useWatchProgress';
 import type { MediaSummary, MediaType, WatchProgressItem } from './types/media';
 
 export default function App() {
-  const { route, navigate, goBack } = useRouter();
-  useTvNavigation({ routeKey: routeToUrl(route), onBack: goBack });
+  const { route, navDirection, navigate, goBack } = useRouter();
+  useTvNavigation({ routeKey: routeToUrl(route), navDirection, onBack: goBack });
   const {
     continueWatchingItems,
     recentlyWatchedItems,
@@ -159,6 +161,18 @@ export default function App() {
           />
         )}
 
+        {route.view === 'browse' && (
+          <BrowseCategoryPage
+            category={route.category}
+            onBack={goBack}
+            onOpenSearch={(q) => navigate({ view: 'search', query: q })}
+            onSelectMedia={handleSelectMedia}
+            onPlayMedia={handlePlayMediaSummary}
+            isInWatchlist={isInWatchlist}
+            onToggleWatchlist={handleToggleSummaryWatchlist}
+          />
+        )}
+
         {route.view === 'search' && (
           <SearchBar
             query={route.query}
@@ -259,6 +273,8 @@ export default function App() {
             getEpisodeProgress={getEpisodeProgress}
           />
         )}
+
+        {route.view === 'settings' && <SettingsPage onBack={goBack} />}
       </main>
 
       <Footer onNavigate={(r) => navigate(r)} />

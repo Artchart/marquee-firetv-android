@@ -5,6 +5,7 @@ import {
   Check,
   ChevronLeft,
   ChevronRight,
+  Gamepad2,
   Info,
   Loader2,
   Maximize,
@@ -27,6 +28,7 @@ import {
   fetchSeasonDetails,
   fetchTvDetails,
 } from '../services/tmdb';
+import { setActiveShieldProvider } from '../shield/storage';
 import type {
   EpisodeItem,
   EpisodeProgressEntry,
@@ -42,6 +44,14 @@ import { ProviderSelector } from './ProviderSelector';
 import { SeasonSelector } from './SeasonSelector';
 
 const PREFERRED_PROVIDER_STORAGE_KEY = 'marquee_preferred_provider_v1';
+
+declare global {
+  interface Window {
+    MarqueeNative?: {
+      setIframeFocused?: (focused: boolean) => void;
+    };
+  }
+}
 
 function readPreferredProvider(): ProviderId {
   try {
@@ -147,7 +157,10 @@ export function VideoPlayer({
 
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const playerContainerRef = useRef<HTMLDivElement>(null);
+  const controlPlayerBtnRef = useRef<HTMLButtonElement>(null);
+  const errorActionsRef = useRef<HTMLDivElement>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [playerFrameActive, setPlayerFrameActive] = useState(false);
   const lastPlaybackTimeRef = useRef<number>(0);
   const pendingResumeRef = useRef<{
     time: number;
@@ -224,12 +237,11 @@ export function VideoPlayer({
   };
 
   useEffect(() => {
-    try {
-      window.localStorage.removeItem('marquee_popup_shield');
-    } catch {
-      // Ignore storage errors
-    }
-  }, []);
+    setActiveShieldProvider(selectedProvider.id);
+    return () => {
+      setActiveShieldProvider(null);
+    };
+  }, [selectedProvider.id]);
 
   useEffect(() => {
     const onFullscreenChange = () => {
@@ -238,6 +250,74 @@ export function VideoPlayer({
     document.addEventListener('fullscreenchange', onFullscreenChange);
     return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
   }, []);
+
+  const exitPlayerFrameControl = useCallback(() => {
+    setPlayerFrameActive(false);
+    window.MarqueeNative?.setIframeFocused?.(false);
+    window.requestAnimationFrame(() => {
+      controlPlayerBtnRef.current?.focus({ preventScroll: true });
+    });
+  }, []);
+
+  const enterPlayerFrameControl = useCallback(() => {
+    if (!playerUrl || playbackError) return;
+    setPlayerFrameActive(true);
+    window.MarqueeNative?.setIframeFocused?.(true);
+    window.requestAnimationFrame(() => {
+      iframeRef.current?.focus({ preventScroll: true });
+      playerContainerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+  }, [playerUrl, playbackError]);
+
+  useEffect(() => {
+    window.MarqueeNative?.setIframeFocused?.(playerFrameActive);
+    return () => {
+      window.MarqueeNative?.setIframeFocused?.(false);
+    };
+  }, [playerFrameActive]);
+
+  useEffect(() => {
+    const handleBeforeBack = (e: Event) => {
+      if (playerFrameActive) {
+        e.preventDefault();
+        exitPlayerFrameControl();
+      }
+    };
+    const handleNativeExit = () => {
+      if (playerFrameActive) {
+        exitPlayerFrameControl();
+      }
+    };
+    const handleMediaAction = () => {
+      if (!playerFrameActive && playerUrl && !playbackError) {
+        const video = playerContainerRef.current?.querySelector('video');
+        if (!video) {
+          enterPlayerFrameControl();
+        }
+      }
+    };
+    window.addEventListener('marquee:before-back', handleBeforeBack);
+    window.addEventListener('marquee:exit-player-focus', handleNativeExit);
+    window.addEventListener('marquee:media-action', handleMediaAction);
+    return () => {
+      window.removeEventListener('marquee:before-back', handleBeforeBack);
+      window.removeEventListener('marquee:exit-player-focus', handleNativeExit);
+      window.removeEventListener('marquee:media-action', handleMediaAction);
+    };
+  }, [playerFrameActive, playerUrl, playbackError, exitPlayerFrameControl, enterPlayerFrameControl]);
+
+  useEffect(() => {
+    setPlayerFrameActive(false);
+  }, [selectedProvider.id, mode, tmdbId, season, episode, playerReloadKey]);
+
+  useEffect(() => {
+    if (!playbackError && urlResolution.ok) return;
+    if (document.documentElement.getAttribute('data-tv-nav') !== 'true') return;
+    window.requestAnimationFrame(() => {
+      const firstAction = errorActionsRef.current?.querySelector<HTMLButtonElement>('button:not([disabled])');
+      firstAction?.focus({ preventScroll: true });
+    });
+  }, [playbackError, urlResolution.ok]);
 
   const handleToggleFullscreen = () => {
     const container = playerContainerRef.current;
@@ -331,6 +411,25 @@ export function VideoPlayer({
     window.addEventListener('message', handleProviderMessage);
     return () => window.removeEventListener('message', handleProviderMessage);
   }, [selectedProvider.id, tmdbId, mode, season, episode, onRecordProviderProgress]);
+
+  // Documented Viduki all-servers-failed postMessage listener with strict origin check
+  useEffect(() => {
+    if (selectedProvider.id !== 'viduki') return;
+
+    const handleVidukiMessage = (event: MessageEvent) => {
+      if (event.origin !== 'https://www.viduki.net') return;
+      if (!event.data || typeof event.data !== 'object') return;
+      const payload = event.data as { type?: unknown };
+      if (payload.type === 'viduki:all-servers-failed') {
+        setPlaybackError(
+          'Viduki reported that all backend servers failed for this title. Try another Viduki API server or switch to another source below.'
+        );
+      }
+    };
+
+    window.addEventListener('message', handleVidukiMessage);
+    return () => window.removeEventListener('message', handleVidukiMessage);
+  }, [selectedProvider.id]);
 
   // Documented VidRift postMessage listener (audios, sources, servers, resume & progress)
   useEffect(() => {
@@ -844,6 +943,25 @@ export function VideoPlayer({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          {playerUrl && !playbackError && (
+            <button
+              ref={controlPlayerBtnRef}
+              type="button"
+              onClick={() =>
+                playerFrameActive ? exitPlayerFrameControl() : enterPlayerFrameControl()
+              }
+              aria-pressed={playerFrameActive}
+              className={`min-h-[40px] px-3.5 py-2 rounded-lg border text-xs sm:text-sm font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                playerFrameActive
+                  ? 'bg-[#E50914] border-[#E50914] text-white'
+                  : 'bg-white/8 hover:bg-white/15 border-white/10 text-zinc-200'
+              }`}
+            >
+              <Gamepad2 className="w-3.5 h-3.5" />
+              <span>{playerFrameActive ? 'Exit Player Focus' : 'Control Player'}</span>
+            </button>
+          )}
+
           <button
             type="button"
             onClick={() => setPlayerReloadKey((k) => k + 1)}
@@ -910,15 +1028,37 @@ export function VideoPlayer({
         )}
 
       {!selectedProvider.supportsProgressTracking && (
-        <p className="mb-3 text-xs text-zinc-400">
+        <p className="mb-2 text-xs text-zinc-400">
           Progress auto-sync is not supported by {selectedProvider.name}. Playback works normally; use VidLink, BingeAPI, or VidRift to sync Continue Watching progress.
         </p>
+      )}
+
+      <p className="mb-3 text-xs text-zinc-400">
+        For in-player Play/Pause, Subtitles (CC), and embedded Audio menus, select{' '}
+        <span className="text-zinc-200 font-medium">Control Player</span> with your remote or click inside the video player with a mouse.
+      </p>
+
+      {playerFrameActive && playerUrl && !playbackError && (
+        <div className="mb-3 rounded-xl bg-[#E50914]/15 border border-[#E50914]/45 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
+          <p className="text-xs sm:text-sm text-zinc-100">
+            Remote focus is inside the {selectedProvider.name} player (Subtitles/CC, Audio &amp; Play/Pause). Press Back to return to Marquee controls.
+          </p>
+          <button
+            type="button"
+            onClick={exitPlayerFrameControl}
+            className="min-h-[36px] px-3.5 py-1.5 rounded-lg bg-[#E50914] hover:bg-[#F40A17] text-white text-xs font-semibold cursor-pointer shrink-0"
+          >
+            Return to Controls
+          </button>
+        </div>
       )}
 
       {/* Responsive 16:9 Multi-Provider Player */}
       <div
         ref={playerContainerRef}
-        className="relative w-full aspect-video rounded-2xl overflow-hidden bg-black border border-white/10 shadow-2xl"
+        className={`relative w-full aspect-video rounded-2xl overflow-hidden bg-black border shadow-2xl transition-colors ${
+          playerFrameActive ? 'border-[#E50914] ring-2 ring-[#E50914]/70' : 'border-white/10'
+        }`}
       >
         {playerUrl && !iframeLoaded && !playbackError && (
           <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#0B0B0F] text-zinc-300 z-10 pointer-events-none">
@@ -936,7 +1076,11 @@ export function VideoPlayer({
             <p className="mt-1.5 text-sm text-zinc-400 max-w-lg">
               {!urlResolution.ok ? urlResolution.error : playbackError}
             </p>
-            <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+            <div
+              ref={errorActionsRef}
+              data-tv-row="player-error-actions"
+              className="mt-5 flex flex-wrap items-center justify-center gap-2.5"
+            >
               {urlResolution.ok && (
                 <button
                   type="button"
@@ -980,7 +1124,7 @@ export function VideoPlayer({
           <iframe
             ref={iframeRef}
             key={`${selectedProvider.id}-${playerUrl}-${playerReloadKey}`}
-            tabIndex={-1}
+            tabIndex={playerFrameActive ? 0 : -1}
             src={playerUrl ?? undefined}
             title={
               title
@@ -1115,7 +1259,7 @@ export function VideoPlayer({
             </div>
 
             {title && (
-              <div className="flex flex-wrap items-center gap-3 shrink-0">
+              <div data-tv-row="player-watchlist-actions" className="flex flex-wrap items-center gap-3 shrink-0">
                 <button
                   type="button"
                   onClick={() =>

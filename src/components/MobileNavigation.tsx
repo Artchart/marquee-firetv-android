@@ -23,9 +23,10 @@ export function MobileNavigation({ route, onNavigate }: MobileNavigationProps) {
   return (
     <nav
       aria-label="Mobile navigation"
+      data-tv-bottom-nav="true"
       className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#0D0D11]/95 backdrop-blur-md border-t border-white/10"
     >
-      <div className="grid grid-cols-5 h-14 items-center">
+      <div data-tv-row="mobile-nav" className="grid grid-cols-5 h-14 items-center">
         {MOBILE_TABS.map((tab) => {
           const Icon = tab.icon;
           const isActive = route.view === tab.view;

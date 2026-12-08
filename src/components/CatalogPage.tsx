@@ -6,6 +6,7 @@ import {
   fetchGenres,
   fetchMoviesCategory,
   fetchTvCategory,
+  getTodayIsoDate,
 } from '../services/tmdb';
 import type { Genre, MediaSummary, MediaType } from '../types/media';
 import { EmptyState, ErrorNotice, GridSkeleton, TmdbSetupNotice } from './FeedbackStates';
@@ -20,6 +21,7 @@ interface CatalogPageProps {
 }
 
 type SortTab = 'popular' | 'top_rated' | 'latest';
+type LanguageFilter = 'all' | 'en' | 'hi';
 
 export function CatalogPage({
   mediaType,
@@ -31,6 +33,7 @@ export function CatalogPage({
   const [genres, setGenres] = useState<Genre[]>([]);
   const [selectedGenre, setSelectedGenre] = useState<number | null>(null);
   const [sortTab, setSortTab] = useState<SortTab>('popular');
+  const [languageFilter, setLanguageFilter] = useState<LanguageFilter>('all');
 
   const [items, setItems] = useState<MediaSummary[]>([]);
   const [page, setPage] = useState(1);
@@ -43,6 +46,7 @@ export function CatalogPage({
   useEffect(() => {
     setSelectedGenre(null);
     setSortTab('popular');
+    setLanguageFilter('all');
     fetchGenres(mediaType)
       .then((list) => setGenres(list))
       .catch(() => setGenres([]));
@@ -59,7 +63,7 @@ export function CatalogPage({
 
     try {
       let data;
-      if (selectedGenre !== null) {
+      if (selectedGenre !== null || languageFilter !== 'all') {
         const sortBy =
           sortTab === 'top_rated'
             ? 'vote_average.desc'
@@ -71,7 +75,19 @@ export function CatalogPage({
         data = await discoverMedia(mediaType, {
           page: targetPage,
           genreId: selectedGenre,
+          originalLanguage: languageFilter,
           sortBy,
+          dateLte: sortTab === 'latest' || languageFilter !== 'all' ? getTodayIsoDate() : undefined,
+          minVotes:
+            sortTab === 'top_rated'
+              ? languageFilter === 'hi'
+                ? 35
+                : 150
+              : sortTab === 'latest'
+                ? languageFilter === 'hi'
+                  ? 3
+                  : 10
+                : undefined,
         });
       } else if (mediaType === 'movie') {
         const category =
@@ -110,17 +126,17 @@ export function CatalogPage({
   useEffect(() => {
     loadPage(1, false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mediaType, selectedGenre, sortTab]);
+  }, [mediaType, selectedGenre, sortTab, languageFilter]);
 
   const title = mediaType === 'movie' ? 'Movies' : 'TV Shows';
   const subtitle =
     mediaType === 'movie'
-      ? 'Explore popular, critically acclaimed, and theatrical films.'
+      ? 'Explore popular, critically acclaimed, and original-language films.'
       : 'Browse trending series, acclaimed dramas, and currently airing shows.';
 
   return (
     <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 pt-20 md:pt-28 pb-12">
-      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-6">
+      <div className="flex flex-col md:flex-row md:items-end justify-between gap-4 mb-5">
         <div>
           <h1 className="font-display text-2xl sm:text-4xl font-extrabold tracking-tight text-white">
             {title}
@@ -128,31 +144,61 @@ export function CatalogPage({
           <p className="mt-1.5 text-sm sm:text-base text-zinc-400">{subtitle}</p>
         </div>
 
-        <div
-          data-tv-row="catalog-sort"
-          className="flex items-center gap-1 p-1 rounded-xl bg-[#121217] border border-white/10 self-start md:self-auto"
-        >
-          {(
-            [
-              { id: 'popular', label: 'Popular' },
-              { id: 'top_rated', label: 'Top Rated' },
-              { id: 'latest', label: mediaType === 'movie' ? 'Now Playing' : 'On The Air' },
-            ] as const
-          ).map((tab) => {
-            const active = sortTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setSortTab(tab.id)}
-                className={`px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                  active ? 'bg-[#E50914] text-white' : 'text-zinc-400 hover:text-white'
-                }`}
-              >
-                {tab.label}
-              </button>
-            );
-          })}
+        <div className="flex flex-wrap items-center gap-3 self-start md:self-auto">
+          <div
+            data-tv-row="catalog-language"
+            className="flex items-center gap-1 p-1 rounded-xl bg-[#121217] border border-white/10"
+          >
+            {(
+              [
+                { id: 'all', label: 'All Languages' },
+                { id: 'en', label: 'English' },
+                { id: 'hi', label: 'Hindi-Language' },
+              ] as const
+            ).map((lang) => {
+              const active = languageFilter === lang.id;
+              return (
+                <button
+                  key={lang.id}
+                  type="button"
+                  onClick={() => setLanguageFilter(lang.id)}
+                  className={`px-3 py-1.5 rounded-lg text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    active ? 'bg-white text-black font-semibold' : 'text-zinc-300 hover:text-white'
+                  }`}
+                >
+                  {lang.label}
+                </button>
+              );
+            })}
+          </div>
+
+          <div
+            data-tv-row="catalog-sort"
+            className="flex items-center gap-1 p-1 rounded-xl bg-[#121217] border border-white/10"
+          >
+            {(
+              [
+                { id: 'popular', label: 'Popular' },
+                { id: 'top_rated', label: 'Top Rated' },
+                { id: 'latest', label: mediaType === 'movie' ? 'Newest' : 'On The Air' },
+              ] as const
+            ).map((tab) => {
+              const active = sortTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  data-tv-autofocus={tab.id === 'popular' ? 'true' : undefined}
+                  onClick={() => setSortTab(tab.id)}
+                  className={`px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    active ? 'bg-[#E50914] text-white' : 'text-zinc-400 hover:text-white'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              );
+            })}
+          </div>
         </div>
       </div>
 
@@ -160,7 +206,7 @@ export function CatalogPage({
       {genres.length > 0 && (
         <div
           data-tv-row="catalog-genres"
-          className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-3 mb-6"
+          className="flex items-center gap-2 overflow-x-auto no-scrollbar py-2.5 px-2 -mx-2 mb-4"
         >
           <button
             type="button"

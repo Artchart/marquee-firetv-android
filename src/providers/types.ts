@@ -10,7 +10,8 @@ export type ProviderId =
   | 'ollyembed'
   | 'vidsrcpk'
   | 'embedwave'
-  | '2embed';
+  | '2embed'
+  | 'viduki';
 
 export type ProviderAvailabilityStatus = 'enabled' | 'disabled';
 

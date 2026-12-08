@@ -268,6 +268,36 @@ async function startServer(): Promise<void> {
         res.status(400).json({ code: 'INVALID_PARAM', error: 'Invalid genre filter.' });
         return;
       }
+      const rawLang =
+        typeof req.query.with_original_language === 'string'
+          ? req.query.with_original_language.trim().toLowerCase()
+          : '';
+      if (rawLang && !/^[a-z]{2}$/.test(rawLang)) {
+        res.status(400).json({ code: 'INVALID_PARAM', error: 'Invalid original language filter.' });
+        return;
+      }
+
+      const dateRegex = /^\d{4}-\d{2}-\d{2}$/;
+      const rawDateLte =
+        typeof req.query.date_lte === 'string' ? req.query.date_lte.trim() : '';
+      const rawDateGte =
+        typeof req.query.date_gte === 'string' ? req.query.date_gte.trim() : '';
+      if ((rawDateLte && !dateRegex.test(rawDateLte)) || (rawDateGte && !dateRegex.test(rawDateGte))) {
+        res.status(400).json({ code: 'INVALID_PARAM', error: 'Invalid date filter format.' });
+        return;
+      }
+
+      const rawMinVotes =
+        typeof req.query.min_votes === 'string' ? req.query.min_votes.trim() : '';
+      let minVotes: number | null = null;
+      if (rawMinVotes) {
+        minVotes = parsePositiveInt(rawMinVotes, 0, 10000);
+        if (minVotes === null) {
+          res.status(400).json({ code: 'INVALID_PARAM', error: 'Invalid min_votes filter.' });
+          return;
+        }
+      }
+
       const rawSort = typeof req.query.sort_by === 'string' ? req.query.sort_by : 'popularity.desc';
       const sortBy = VALID_SORT_OPTIONS.has(rawSort) ? rawSort : 'popularity.desc';
 
@@ -280,7 +310,20 @@ async function startServer(): Promise<void> {
       if (rawGenres) {
         params.with_genres = rawGenres;
       }
-      if (sortBy === 'vote_average.desc') {
+      if (rawLang) {
+        params.with_original_language = rawLang;
+      }
+      if (rawDateLte) {
+        params[mediaType === 'movie' ? 'primary_release_date.lte' : 'first_air_date.lte'] =
+          rawDateLte;
+      }
+      if (rawDateGte) {
+        params[mediaType === 'movie' ? 'primary_release_date.gte' : 'first_air_date.gte'] =
+          rawDateGte;
+      }
+      if (minVotes !== null) {
+        params['vote_count.gte'] = String(minVotes);
+      } else if (sortBy === 'vote_average.desc') {
         params['vote_count.gte'] = '150';
       }
 

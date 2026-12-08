@@ -1,7 +1,9 @@
 import { Loader2, Search as SearchIcon, X } from 'lucide-react';
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { formatLanguageName } from '../constants/languages';
 import { useSearch } from '../hooks/useSearch';
-import type { MediaSummary, MediaType } from '../types/media';
+import { fetchGenres } from '../services/tmdb';
+import type { Genre, MediaSummary, MediaType } from '../types/media';
 import { EmptyState, ErrorNotice, GridSkeleton, TmdbSetupNotice } from './FeedbackStates';
 import { MovieCard } from './MovieCard';
 
@@ -14,6 +16,9 @@ interface SearchBarProps {
   onToggleWatchlist: (item: MediaSummary) => void;
 }
 
+type SearchTypeFilter = 'all' | 'movie' | 'tv';
+type SearchLangFilter = 'all' | 'en' | 'hi';
+
 export function SearchBar({
   query,
   onQueryChange,
@@ -23,6 +28,12 @@ export function SearchBar({
   onToggleWatchlist,
 }: SearchBarProps) {
   const inputRef = useRef<HTMLInputElement>(null);
+  const [typeFilter, setTypeFilter] = useState<SearchTypeFilter>('all');
+  const [langFilter, setLangFilter] = useState<SearchLangFilter>('all');
+  const [genreFilter, setGenreFilter] = useState<number | null>(null);
+  const [movieGenres, setMovieGenres] = useState<Genre[]>([]);
+  const [tvGenres, setTvGenres] = useState<Genre[]>([]);
+
   const {
     results,
     loading,
@@ -37,7 +48,67 @@ export function SearchBar({
 
   useEffect(() => {
     inputRef.current?.focus();
+    Promise.all([
+      fetchGenres('movie').catch(() => [] as Genre[]),
+      fetchGenres('tv').catch(() => [] as Genre[]),
+    ]).then(([mGenres, tGenres]) => {
+      setMovieGenres(mGenres);
+      setTvGenres(tGenres);
+    });
   }, []);
+
+  const genreLookup = useMemo(() => {
+    const movieMap = new Map<number, string>();
+    const tvMap = new Map<number, string>();
+    for (const g of movieGenres) movieMap.set(g.id, g.name);
+    for (const g of tvGenres) tvMap.set(g.id, g.name);
+    return { movieMap, tvMap };
+  }, [movieGenres, tvGenres]);
+
+  const availableGenres = useMemo(() => {
+    const counts = new Map<number, string>();
+    for (const item of results) {
+      if (typeFilter !== 'all' && item.mediaType !== typeFilter) continue;
+      if (langFilter !== 'all' && item.originalLanguage !== langFilter) continue;
+      const map = item.mediaType === 'tv' ? genreLookup.tvMap : genreLookup.movieMap;
+      for (const gid of item.genreIds || []) {
+        const name = map.get(gid);
+        if (name) counts.set(gid, name);
+      }
+    }
+    return Array.from(counts.entries())
+      .map(([id, name]) => ({ id, name }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  }, [results, typeFilter, langFilter, genreLookup]);
+
+  useEffect(() => {
+    if (genreFilter !== null && !availableGenres.some((g) => g.id === genreFilter)) {
+      setGenreFilter(null);
+    }
+  }, [availableGenres, genreFilter]);
+
+  const filteredResults = useMemo(() => {
+    return results.filter((item) => {
+      if (typeFilter !== 'all' && item.mediaType !== typeFilter) return false;
+      if (langFilter !== 'all' && item.originalLanguage !== langFilter) return false;
+      if (genreFilter !== null && !(item.genreIds || []).includes(genreFilter)) return false;
+      return true;
+    });
+  }, [results, typeFilter, langFilter, genreFilter]);
+
+  const formatCardSecondaryMeta = (item: MediaSummary): string | undefined => {
+    const map = item.mediaType === 'tv' ? genreLookup.tvMap : genreLookup.movieMap;
+    const genreNames = (item.genreIds || [])
+      .map((gid) => map.get(gid))
+      .filter((name): name is string => Boolean(name))
+      .slice(0, 2);
+    const langName = formatLanguageName(item.originalLanguage);
+    const parts = [
+      langName ? `Orig: ${langName}` : null,
+      genreNames.length > 0 ? genreNames.join(', ') : null,
+    ].filter((p): p is string => Boolean(p));
+    return parts.length > 0 ? parts.join(' · ') : undefined;
+  };
 
   return (
     <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 pt-20 md:pt-28 pb-12">
@@ -46,7 +117,7 @@ export function SearchBar({
           Search Movies &amp; TV Shows
         </h1>
         <p className="mt-1.5 text-sm sm:text-base text-zinc-400">
-          Find films, limited series, and documentaries across the TMDB catalog.
+          Search across movies and TV series, and refine by original language or genre.
         </p>
 
         <div className="relative mt-6">
@@ -57,7 +128,7 @@ export function SearchBar({
             data-tv-autofocus="true"
             value={query}
             onChange={(e) => onQueryChange(e.target.value)}
-            placeholder="Search by title, e.g. Dune, Severance, Interstellar..."
+            placeholder="Search by title, e.g. Dune, 3 Idiots, Severance..."
             aria-label="Search movies and TV shows"
             className="w-full h-13 pl-12 pr-12 rounded-xl bg-[#121217] border border-white/12 focus:border-[#E50914] text-base text-white placeholder:text-zinc-500 focus:outline-none transition-colors"
           />
@@ -78,12 +149,109 @@ export function SearchBar({
         </div>
       </div>
 
-      <div className="mt-8">
+      {/* Filters when query has results */}
+      {query.trim() && !loading && !error && results.length > 0 && (
+        <div className="mt-6 space-y-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <div
+              data-tv-row="search-type"
+              className="flex items-center gap-1 p-1 rounded-xl bg-[#121217] border border-white/10"
+            >
+              {(
+                [
+                  { id: 'all', label: 'All Types' },
+                  { id: 'movie', label: 'Movies' },
+                  { id: 'tv', label: 'TV Series' },
+                ] as const
+              ).map((tab) => {
+                const active = typeFilter === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setTypeFilter(tab.id)}
+                    className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      active ? 'bg-[#E50914] text-white' : 'text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div
+              data-tv-row="search-lang"
+              className="flex items-center gap-1 p-1 rounded-xl bg-[#121217] border border-white/10"
+            >
+              {(
+                [
+                  { id: 'all', label: 'All Languages' },
+                  { id: 'en', label: 'English' },
+                  { id: 'hi', label: 'Hindi-Language' },
+                ] as const
+              ).map((lang) => {
+                const active = langFilter === lang.id;
+                return (
+                  <button
+                    key={lang.id}
+                    type="button"
+                    onClick={() => setLangFilter(lang.id)}
+                    className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      active ? 'bg-white text-black font-semibold' : 'text-zinc-300 hover:text-white'
+                    }`}
+                  >
+                    {lang.label}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {availableGenres.length > 0 && (
+            <div
+              data-tv-row="search-genres"
+              className="flex items-center gap-2 overflow-x-auto no-scrollbar py-2.5 px-2 -mx-2"
+            >
+              <button
+                type="button"
+                onClick={() => setGenreFilter(null)}
+                className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  genreFilter === null
+                    ? 'bg-white text-black font-semibold'
+                    : 'bg-[#121217] hover:bg-[#1B1B23] text-zinc-300 border border-white/10'
+                }`}
+              >
+                All Genres
+              </button>
+              {availableGenres.map((g) => {
+                const active = genreFilter === g.id;
+                return (
+                  <button
+                    key={g.id}
+                    type="button"
+                    onClick={() => setGenreFilter(g.id)}
+                    className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      active
+                        ? 'bg-white text-black font-semibold'
+                        : 'bg-[#121217] hover:bg-[#1B1B23] text-zinc-300 border border-white/10'
+                    }`}
+                  >
+                    {g.name}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="mt-7">
         {!query.trim() && (
           <EmptyState
             icon={<SearchIcon className="w-6 h-6" />}
             title="Start typing to search"
-            description="Results appear automatically as you type. Click any movie or series to view details, seasons, and stream."
+            description="Results appear automatically as you type. Filter by Movies, TV Series, English or Hindi language, and genres."
           />
         )}
 
@@ -107,17 +275,31 @@ export function SearchBar({
           />
         )}
 
-        {query.trim() && !loading && !error && results.length > 0 && (
+        {query.trim() && !loading && !error && results.length > 0 && filteredResults.length === 0 && (
+          <EmptyState
+            icon={<SearchIcon className="w-6 h-6" />}
+            title="No loaded results match active filters"
+            description="Try resetting your type, language, or genre filters—or load more search results."
+            actionLabel="Reset Search Filters"
+            onAction={() => {
+              setTypeFilter('all');
+              setLangFilter('all');
+              setGenreFilter(null);
+            }}
+          />
+        )}
+
+        {query.trim() && !loading && !error && filteredResults.length > 0 && (
           <>
             <div className="flex items-center justify-between mb-5">
               <p className="text-sm text-zinc-400 tabular-nums">
-                Showing {results.length} of {totalResults.toLocaleString()} results for{' '}
+                Showing {filteredResults.length} of {totalResults.toLocaleString()} results for{' '}
                 <span className="text-white font-medium">&ldquo;{query.trim()}&rdquo;</span>
               </p>
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4 sm:gap-5">
-              {results.map((item) => (
+              {filteredResults.map((item) => (
                 <MovieCard
                   key={`${item.mediaType}-${item.id}`}
                   id={item.id}
@@ -126,6 +308,7 @@ export function SearchBar({
                   posterPath={item.posterPath}
                   releaseYear={item.releaseYear}
                   voteAverage={item.voteAverage}
+                  secondaryMeta={formatCardSecondaryMeta(item)}
                   inWatchlist={isInWatchlist(item.id, item.mediaType)}
                   onSelect={() => onSelectMedia(item)}
                   onPlay={() => onPlayMedia(item)}

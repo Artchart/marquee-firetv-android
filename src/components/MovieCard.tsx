@@ -12,14 +12,18 @@ interface MovieCardProps {
   voteAverage?: number;
   progressPercentage?: number;
   subtitleOverride?: string;
+  secondaryMeta?: string;
   inWatchlist?: boolean;
   onSelect: () => void;
   onToggleWatchlist?: () => void;
   onPlay?: () => void;
   fluid?: boolean;
+  focusKey?: string;
+  autoFocusTv?: boolean;
 }
 
 export function MovieCard({
+  id,
   mediaType,
   title,
   posterPath,
@@ -27,17 +31,21 @@ export function MovieCard({
   voteAverage,
   progressPercentage,
   subtitleOverride,
+  secondaryMeta,
   inWatchlist,
   onSelect,
   onToggleWatchlist,
   onPlay,
   fluid = false,
+  focusKey,
+  autoFocusTv = false,
 }: MovieCardProps) {
   const [imgFailed, setImgFailed] = useState(false);
-  const posterUrl = !imgFailed ? getPosterUrl(posterPath, 'w500') : null;
+  const posterUrl = !imgFailed ? getPosterUrl(posterPath, 'w342') : null;
   const hasProgress = typeof progressPercentage === 'number' && progressPercentage > 0;
   const formattedRating =
     typeof voteAverage === 'number' && voteAverage > 0 ? voteAverage.toFixed(1) : null;
+  const resolvedFocusKey = focusKey ?? `card-${mediaType}-${id}`;
 
   return (
     <article
@@ -47,11 +55,13 @@ export function MovieCard({
     >
       <div
         data-tv-card="true"
-        className="relative aspect-[2/3] w-full rounded-xl overflow-hidden bg-[#141418] border border-white/8 transition-transform duration-200 ease-out group-hover:scale-[1.03] group-focus-within:scale-[1.02]"
+        className="relative aspect-[2/3] w-full rounded-xl overflow-hidden bg-[#141418] border border-white/8 transition-transform duration-200 ease-out group-hover:scale-[1.03] group-focus-within:scale-[1.04]"
       >
         <button
           type="button"
           onClick={onSelect}
+          data-tv-focus-key={resolvedFocusKey}
+          data-tv-autofocus={autoFocusTv ? 'true' : undefined}
           aria-label={`Open ${title}`}
           className="w-full h-full block text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E50914]"
         >
@@ -75,14 +85,14 @@ export function MovieCard({
             </div>
           )}
 
-          {/* Hover Scrim */}
+          {/* Hover / Remote Focus Scrim */}
           <div
             aria-hidden="true"
-            className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-200 pointer-events-none"
+            className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/20 to-transparent opacity-0 group-hover:opacity-100 group-focus-within:opacity-80 transition-opacity duration-200 pointer-events-none"
           />
         </button>
 
-        {/* Quick Desktop Hover Actions */}
+        {/* Quick Desktop Hover Actions + Remote Play/Pause Target */}
         {(onPlay || onToggleWatchlist) && (
           <div className="hidden md:flex items-center gap-2 absolute bottom-3 left-3 right-3 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-200 z-10">
             {onPlay && (
@@ -90,6 +100,7 @@ export function MovieCard({
                 type="button"
                 tabIndex={-1}
                 data-tv-skip="true"
+                data-tv-quick-play="true"
                 onClick={(e) => {
                   e.stopPropagation();
                   onPlay();
@@ -158,6 +169,9 @@ export function MovieCard({
             </>
           )}
         </div>
+        {secondaryMeta && (
+          <p className="mt-0.5 text-[11px] text-zinc-500 truncate">{secondaryMeta}</p>
+        )}
       </button>
     </article>
   );

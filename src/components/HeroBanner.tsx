@@ -5,6 +5,10 @@ import type { MediaSummary } from '../types/media';
 
 interface HeroBannerProps {
   items: MediaSummary[];
+  genreNamesByType?: {
+    movie: Record<number, string>;
+    tv: Record<number, string>;
+  };
   onPlay: (item: MediaSummary) => void;
   onDetails: (item: MediaSummary) => void;
   isInWatchlist: (id: number, type: MediaSummary['mediaType']) => boolean;
@@ -13,6 +17,7 @@ interface HeroBannerProps {
 
 export function HeroBanner({
   items,
+  genreNamesByType,
   onPlay,
   onDetails,
   isInWatchlist,
@@ -29,6 +34,13 @@ export function HeroBanner({
     ? getBackdropUrl(current.backdropPath, 'w1280')
     : null;
   const saved = isInWatchlist(current.id, current.mediaType);
+
+  const genreMap =
+    current.mediaType === 'tv' ? genreNamesByType?.tv : genreNamesByType?.movie;
+  const resolvedGenres = (current.genreIds || [])
+    .map((gid) => genreMap?.[gid])
+    .filter((name): name is string => Boolean(name))
+    .slice(0, 3);
 
   const handlePrev = () => {
     setActiveIndex((prev) => (prev - 1 + items.length) % items.length);
@@ -70,7 +82,7 @@ export function HeroBanner({
       {/* Hero Content */}
       <div className="relative z-10 w-full max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 pt-24 pb-10 sm:pb-14 lg:pb-16 flex flex-col lg:flex-row lg:items-end justify-between gap-8">
         <div className="max-w-2xl">
-          <div className="flex items-center gap-2 text-xs sm:text-sm font-medium text-zinc-300 tabular-nums mb-3">
+          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs sm:text-sm font-medium text-zinc-300 tabular-nums mb-3">
             <span className="text-[#E50914] font-semibold">Featured</span>
             <span aria-hidden="true">·</span>
             <span>{current.mediaType === 'tv' ? 'TV Series' : 'Movie'}</span>
@@ -84,6 +96,12 @@ export function HeroBanner({
               <>
                 <span aria-hidden="true">·</span>
                 <span>{current.voteAverage.toFixed(1)} / 10</span>
+              </>
+            )}
+            {resolvedGenres.length > 0 && (
+              <>
+                <span aria-hidden="true">·</span>
+                <span className="text-zinc-200">{resolvedGenres.join(' / ')}</span>
               </>
             )}
           </div>
@@ -102,24 +120,28 @@ export function HeroBanner({
             <button
               type="button"
               data-tv-autofocus="true"
+              data-tv-play-action="true"
+              data-tv-focus-key="hero-play"
               onClick={() => onPlay(current)}
               className="min-h-[44px] px-6 py-2.5 rounded-lg bg-[#E50914] hover:bg-[#F40A17] text-white text-sm font-semibold flex items-center gap-2 transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
             >
               <Play className="w-4 h-4 fill-current" />
-              <span>{current.mediaType === 'tv' ? 'Watch S1 E1' : 'Play Movie'}</span>
+              <span>Play Now</span>
             </button>
 
             <button
               type="button"
+              data-tv-focus-key="hero-more-info"
               onClick={() => onDetails(current)}
               className="min-h-[44px] px-5 py-2.5 rounded-lg bg-white/10 hover:bg-white/18 border border-white/15 text-white text-sm font-semibold flex items-center gap-2 transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
             >
               <Info className="w-4 h-4" />
-              <span>Details</span>
+              <span>More Info</span>
             </button>
 
             <button
               type="button"
+              data-tv-focus-key="hero-watchlist"
               onClick={() => onToggleWatchlist(current)}
               aria-label={saved ? `Remove ${current.title} from My List` : `Add ${current.title} to My List`}
               className="min-h-[44px] px-4 py-2.5 rounded-lg bg-[#141418]/80 hover:bg-[#1E1E24] border border-white/12 text-zinc-100 text-sm font-medium flex items-center gap-2 transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
@@ -141,12 +163,16 @@ export function HeroBanner({
 
         {/* Featured Switcher */}
         {items.length > 1 && (
-          <div className="flex items-center gap-3 self-start lg:self-end shrink-0">
+          <div
+            data-tv-row="hero-featured-switcher"
+            className="flex items-center gap-3 self-start lg:self-end shrink-0"
+          >
             <span className="text-xs text-zinc-400 tabular-nums mr-1">
               {safeIndex + 1} / {items.length}
             </span>
             <button
               type="button"
+              data-tv-focus-key="hero-prev"
               onClick={handlePrev}
               aria-label="Previous featured title"
               className="w-10 h-10 rounded-lg bg-white/10 hover:bg-white/20 border border-white/12 text-white flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
@@ -155,6 +181,7 @@ export function HeroBanner({
             </button>
             <button
               type="button"
+              data-tv-focus-key="hero-next"
               onClick={handleNext}
               aria-label="Next featured title"
               className="w-10 h-10 rounded-lg bg-white/10 hover:bg-white/20 border border-white/12 text-white flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"

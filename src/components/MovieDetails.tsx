@@ -169,10 +169,10 @@ export function MovieDetails({
             <div className="flex-1 min-w-0 max-w-3xl">
               <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs sm:text-sm text-zinc-300 tabular-nums mb-2.5">
                 <span className="text-[#E50914] font-semibold">Movie</span>
-                {movie.releaseYear && (
+                {(movie.releaseDate || movie.releaseYear) && (
                   <>
                     <span aria-hidden="true">·</span>
-                    <span>{movie.releaseYear}</span>
+                    <span>{movie.releaseDate || movie.releaseYear}</span>
                   </>
                 )}
                 {runtimeLabel && (
@@ -190,7 +190,7 @@ export function MovieDetails({
                 {originalLanguageName && (
                   <>
                     <span aria-hidden="true">·</span>
-                    <span>Original: {originalLanguageName}</span>
+                    <span>Original Language: {originalLanguageName}</span>
                   </>
                 )}
               </div>
@@ -234,6 +234,7 @@ export function MovieDetails({
                 <button
                   type="button"
                   data-tv-autofocus="true"
+                  data-tv-play-action="true"
                   onClick={() => onPlayMovie(movie)}
                   className="min-h-[44px] px-6 py-2.5 rounded-lg bg-[#E50914] hover:bg-[#F40A17] text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
                 >

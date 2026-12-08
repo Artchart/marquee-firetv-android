@@ -36,7 +36,8 @@ export function ContentRow({ title, subtitle, actionLabel, onAction, children }:
             <button
               type="button"
               onClick={onAction}
-              className="text-xs sm:text-sm font-semibold text-zinc-300 hover:text-[#E50914] transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E50914] rounded-sm"
+              data-tv-focus-key={`view-all-${title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`}
+              className="min-h-[38px] px-3.5 py-1.5 rounded-lg bg-white/8 hover:bg-white/15 border border-white/10 text-xs sm:text-sm font-semibold text-zinc-200 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E50914]"
             >
               {actionLabel}
             </button>
@@ -58,7 +59,7 @@ export function ContentRow({ title, subtitle, actionLabel, onAction, children }:
           <div
             ref={scrollerRef}
             data-tv-row="content-row"
-            className="flex gap-3.5 sm:gap-4 overflow-x-auto no-scrollbar scroll-smooth snap-x pb-2"
+            className="flex gap-3.5 sm:gap-4 overflow-x-auto no-scrollbar scroll-smooth snap-x py-3 px-2 -mx-2"
           >
             {children}
           </div>

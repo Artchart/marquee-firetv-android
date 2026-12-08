@@ -47,6 +47,7 @@ export function ContinueWatching({
           <button
             type="button"
             onClick={onClearHistory}
+            data-tv-autofocus={continueItems.length === 0 ? 'true' : undefined}
             className="min-h-[40px] px-4 py-2 rounded-lg bg-white/8 hover:bg-white/15 border border-white/10 text-zinc-300 hover:text-white text-xs sm:text-sm font-medium inline-flex items-center gap-2 transition-colors self-start sm:self-auto whitespace-nowrap shrink-0 cursor-pointer"
           >
             <Trash2 className="w-4 h-4" />
@@ -71,7 +72,7 @@ export function ContinueWatching({
                 In Progress
               </h2>
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-5">
-                {continueItems.map((item) => {
+                {continueItems.map((item, idx) => {
                   const subtitle =
                     item.type === 'tv' && item.lastWatchedSeason && item.lastWatchedEpisode
                       ? `Season ${item.lastWatchedSeason} · Episode ${item.lastWatchedEpisode}`
@@ -122,9 +123,10 @@ export function ContinueWatching({
                           />
                         </div>
 
-                        <div className="flex items-center gap-2.5">
+                        <div data-tv-row={`cw-actions-${item.type}-${item.tmdbId}`} className="flex items-center gap-2.5">
                           <button
                             type="button"
+                            data-tv-autofocus={idx === 0 ? 'true' : undefined}
                             onClick={() => onResumeItem(item)}
                             className="flex-1 min-h-[40px] px-4 py-2 rounded-lg bg-[#E50914] hover:bg-[#F40A17] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
                           >

@@ -1,5 +1,18 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { AppRoute } from '../types/media';
+import type { AppRoute, BrowseCategoryId } from '../types/media';
+
+const VALID_BROWSE_CATEGORIES = new Set<BrowseCategoryId>([
+  'trending-movies',
+  'new-movies',
+  'popular-movies',
+  'trending-tv',
+  'new-tv',
+  'popular-tv',
+  'english-movies',
+  'hindi-movies',
+  'english-tv',
+  'hindi-tv',
+]);
 
 export function routeToUrl(route: AppRoute): string {
   switch (route.view) {
@@ -9,6 +22,8 @@ export function routeToUrl(route: AppRoute): string {
       return '/movies';
     case 'tv':
       return '/tv';
+    case 'browse':
+      return `/browse/${route.category}`;
     case 'search':
       return route.query.trim() ? `/search?q=${encodeURIComponent(route.query.trim())}` : '/search';
     case 'continue-watching':
@@ -23,6 +38,8 @@ export function routeToUrl(route: AppRoute): string {
       return `/watch/movie/${route.id}`;
     case 'watch-tv':
       return `/watch/tv/${route.id}/${route.season}/${route.episode}`;
+    case 'settings':
+      return '/settings';
   }
 }
 
@@ -36,6 +53,12 @@ export function parseUrlToRoute(pathname: string, search: string): AppRoute {
   if (cleanPath === '/search') return { view: 'search', query: params.get('q') || '' };
   if (cleanPath === '/continue-watching') return { view: 'continue-watching' };
   if (cleanPath === '/my-list') return { view: 'my-list' };
+  if (cleanPath === '/settings') return { view: 'settings' };
+
+  const browseMatch = cleanPath.match(/^\/browse\/([a-z-]+)$/);
+  if (browseMatch && VALID_BROWSE_CATEGORIES.has(browseMatch[1] as BrowseCategoryId)) {
+    return { view: 'browse', category: browseMatch[1] as BrowseCategoryId };
+  }
 
   const movieMatch = cleanPath.match(/^\/movie\/(\d+)$/);
   if (movieMatch) {
@@ -67,14 +90,20 @@ export function parseUrlToRoute(pathname: string, search: string): AppRoute {
   return { view: 'home' };
 }
 
+export type NavDirection = 'push' | 'replace' | 'pop';
+
 export function useRouter() {
-  const [route, setRoute] = useState<AppRoute>(() =>
-    parseUrlToRoute(window.location.pathname, window.location.search)
-  );
+  const [routeState, setRouteState] = useState<{ route: AppRoute; navDirection: NavDirection }>(() => ({
+    route: parseUrlToRoute(window.location.pathname, window.location.search),
+    navDirection: 'replace',
+  }));
 
   useEffect(() => {
     const onPopState = () => {
-      setRoute(parseUrlToRoute(window.location.pathname, window.location.search));
+      setRouteState({
+        route: parseUrlToRoute(window.location.pathname, window.location.search),
+        navDirection: 'pop',
+      });
     };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
@@ -90,7 +119,10 @@ export function useRouter() {
         window.history.pushState(null, '', targetUrl);
       }
     }
-    setRoute(nextRoute);
+    setRouteState({
+      route: nextRoute,
+      navDirection: options?.replace ? 'replace' : 'push',
+    });
     if (!options?.preserveScroll) {
       window.scrollTo({ top: 0, behavior: 'auto' });
     }
@@ -104,5 +136,10 @@ export function useRouter() {
     }
   }, [navigate]);
 
-  return { route, navigate, goBack };
+  return {
+    route: routeState.route,
+    navDirection: routeState.navDirection,
+    navigate,
+    goBack,
+  };
 }

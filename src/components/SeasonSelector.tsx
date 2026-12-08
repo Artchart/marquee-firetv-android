@@ -25,7 +25,7 @@ export function SeasonSelector({
       role="tablist"
       aria-label="Available seasons"
       data-tv-row="seasons"
-      className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-1"
+      className="flex items-center gap-2 overflow-x-auto no-scrollbar py-2.5 px-2 -mx-2"
     >
       {sortedSeasons.map((season) => {
         const isActive = season.seasonNumber === selectedSeason;

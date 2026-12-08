@@ -18,6 +18,7 @@ export interface MediaSummary {
   releaseDate: string;
   releaseYear: string;
   voteAverage: number;
+  originalLanguage?: string;
   genreIds?: number[];
 }
 
@@ -141,14 +142,28 @@ export interface WatchlistItem {
   addedAt: number;
 }
 
+export type BrowseCategoryId =
+  | 'trending-movies'
+  | 'new-movies'
+  | 'popular-movies'
+  | 'trending-tv'
+  | 'new-tv'
+  | 'popular-tv'
+  | 'english-movies'
+  | 'hindi-movies'
+  | 'english-tv'
+  | 'hindi-tv';
+
 export type AppRoute =
   | { view: 'home' }
   | { view: 'movies' }
   | { view: 'tv' }
+  | { view: 'browse'; category: BrowseCategoryId }
   | { view: 'search'; query: string }
   | { view: 'continue-watching' }
   | { view: 'my-list' }
   | { view: 'movie-details'; id: number }
   | { view: 'tv-details'; id: number; season?: number }
   | { view: 'watch-movie'; id: number }
-  | { view: 'watch-tv'; id: number; season: number; episode: number };
+  | { view: 'watch-tv'; id: number; season: number; episode: number }
+  | { view: 'settings' };

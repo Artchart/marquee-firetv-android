@@ -247,10 +247,10 @@ export function TVDetails({
             <div className="flex-1 min-w-0 max-w-3xl">
               <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs sm:text-sm text-zinc-300 tabular-nums mb-2.5">
                 <span className="text-[#E50914] font-semibold">TV Series</span>
-                {show.releaseYear && (
+                {(show.firstAirDate || show.releaseYear) && (
                   <>
                     <span aria-hidden="true">·</span>
-                    <span>{show.releaseYear}</span>
+                    <span>First aired {show.firstAirDate || show.releaseYear}</span>
                   </>
                 )}
                 {show.numberOfSeasons > 0 && (
@@ -270,7 +270,7 @@ export function TVDetails({
                 {originalLanguageName && (
                   <>
                     <span aria-hidden="true">·</span>
-                    <span>Original: {originalLanguageName}</span>
+                    <span>Original Language: {originalLanguageName}</span>
                   </>
                 )}
               </div>
@@ -293,6 +293,7 @@ export function TVDetails({
                 <button
                   type="button"
                   data-tv-autofocus="true"
+                  data-tv-play-action="true"
                   onClick={() =>
                     onPlayEpisode(show, primaryPlayTarget.season, primaryPlayTarget.episode)
                   }

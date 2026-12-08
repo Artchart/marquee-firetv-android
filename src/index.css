@@ -44,18 +44,42 @@
 }
 
 /* 10-foot Firestick / TV Remote Focus Styles */
+html[data-tv-nav="true"] button,
+html[data-tv-nav="true"] a,
+html[data-tv-nav="true"] input,
+html[data-tv-nav="true"] select,
+html[data-tv-nav="true"] textarea,
+html[data-tv-nav="true"] [data-tv-focusable="true"] {
+  scroll-margin-top: 96px;
+  scroll-margin-bottom: 84px;
+}
+
 html[data-tv-nav="true"] button:focus,
 html[data-tv-nav="true"] a:focus,
 html[data-tv-nav="true"] input:focus,
+html[data-tv-nav="true"] select:focus,
+html[data-tv-nav="true"] textarea:focus,
 html[data-tv-nav="true"] [data-tv-focusable="true"]:focus {
   outline: 3px solid #ffffff !important;
   outline-offset: 2px;
-  box-shadow: 0 0 0 6px rgba(229, 9, 20, 0.85) !important;
+  box-shadow: 0 0 0 6px rgba(229, 9, 20, 0.9) !important;
   position: relative;
   z-index: 20;
 }
 
+/* Poster cards have overflow-hidden; highlight the card wrapper cleanly instead of clipping the inner button outline */
 html[data-tv-nav="true"] [data-tv-card="true"]:focus-within {
   transform: scale(1.04);
+  outline: 3px solid #ffffff !important;
+  outline-offset: 2px;
+  box-shadow: 0 0 0 6px rgba(229, 9, 20, 0.92), 0 18px 32px -10px rgba(0, 0, 0, 0.85) !important;
+  border-color: rgba(255, 255, 255, 0.85) !important;
+  position: relative;
+  z-index: 25;
+}
+
+html[data-tv-nav="true"] [data-tv-card="true"] > button:focus {
+  outline: none !important;
+  box-shadow: none !important;
 }
 

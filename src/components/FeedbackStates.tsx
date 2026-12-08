@@ -145,6 +145,7 @@ export function EmptyState({
         {actionLabel && onAction && (
           <button
             type="button"
+            data-tv-autofocus="true"
             onClick={onAction}
             className="mt-6 min-h-[44px] px-5 py-2.5 rounded-lg bg-[#E50914] hover:bg-[#F40A17] text-white text-sm font-semibold inline-flex items-center justify-center transition-colors cursor-pointer"
           >
@@ -166,24 +167,27 @@ export function Footer({ onNavigate }: { onNavigate: (route: AppRoute) => void }
             This product uses the TMDB API but is not endorsed or certified by TMDB. Video playback is provided via embedded VidLink Pro streams.
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs font-medium text-zinc-400">
-          <button type="button" onClick={() => onNavigate({ view: 'home' })} className="hover:text-white transition-colors cursor-pointer">
+        <div data-tv-row="footer-links" className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs font-medium text-zinc-400">
+          <button type="button" onClick={() => onNavigate({ view: 'home' })} className="min-h-[36px] px-2 py-1 rounded hover:text-white transition-colors cursor-pointer">
             Home
           </button>
-          <button type="button" onClick={() => onNavigate({ view: 'movies' })} className="hover:text-white transition-colors cursor-pointer">
+          <button type="button" onClick={() => onNavigate({ view: 'movies' })} className="min-h-[36px] px-2 py-1 rounded hover:text-white transition-colors cursor-pointer">
             Movies
           </button>
-          <button type="button" onClick={() => onNavigate({ view: 'tv' })} className="hover:text-white transition-colors cursor-pointer">
+          <button type="button" onClick={() => onNavigate({ view: 'tv' })} className="min-h-[36px] px-2 py-1 rounded hover:text-white transition-colors cursor-pointer">
             TV Shows
           </button>
-          <button type="button" onClick={() => onNavigate({ view: 'search', query: '' })} className="hover:text-white transition-colors cursor-pointer">
+          <button type="button" onClick={() => onNavigate({ view: 'search', query: '' })} className="min-h-[36px] px-2 py-1 rounded hover:text-white transition-colors cursor-pointer">
             Search
           </button>
-          <button type="button" onClick={() => onNavigate({ view: 'continue-watching' })} className="hover:text-white transition-colors cursor-pointer">
+          <button type="button" onClick={() => onNavigate({ view: 'continue-watching' })} className="min-h-[36px] px-2 py-1 rounded hover:text-white transition-colors cursor-pointer">
             Continue Watching
           </button>
-          <button type="button" onClick={() => onNavigate({ view: 'my-list' })} className="hover:text-white transition-colors cursor-pointer">
+          <button type="button" onClick={() => onNavigate({ view: 'my-list' })} className="min-h-[36px] px-2 py-1 rounded hover:text-white transition-colors cursor-pointer">
             My List
+          </button>
+          <button type="button" onClick={() => onNavigate({ view: 'settings' })} className="min-h-[36px] px-2 py-1 rounded hover:text-white transition-colors cursor-pointer">
+            Settings
           </button>
         </div>
       </div>

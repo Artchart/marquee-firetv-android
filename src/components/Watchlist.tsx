@@ -39,7 +39,10 @@ export function Watchlist({
         </div>
 
         {items.length > 0 && (
-          <div className="flex items-center gap-1 p-1 rounded-xl bg-[#121217] border border-white/10 self-start sm:self-auto">
+          <div
+            data-tv-row="watchlist-filter"
+            className="flex items-center gap-1 p-1 rounded-xl bg-[#121217] border border-white/10 self-start sm:self-auto"
+          >
             {(['all', 'movie', 'tv'] as const).map((tab) => {
               const label = tab === 'all' ? 'All' : tab === 'movie' ? 'Movies' : 'TV Shows';
               const active = filter === tab;
@@ -47,6 +50,7 @@ export function Watchlist({
                 <button
                   key={tab}
                   type="button"
+                  data-tv-autofocus={tab === 'all' ? 'true' : undefined}
                   onClick={() => setFilter(tab)}
                   className={`px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     active ? 'bg-[#E50914] text-white' : 'text-zinc-400 hover:text-white'

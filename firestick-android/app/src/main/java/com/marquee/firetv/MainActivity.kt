@@ -18,6 +18,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.CookieManager
+import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
@@ -84,6 +85,16 @@ class MainActivity : AppCompatActivity() {
     private var downloadDialog: AlertDialog? = null
     private var activeDownloadCancelFlag: AtomicBoolean? = null
     private var hasTriggeredStartupUpdateCheck = false
+
+    @Volatile
+    private var isIframeFocusedByRemote = false
+
+    private inner class MarqueeNativeBridge {
+        @JavascriptInterface
+        fun setIframeFocused(focused: Boolean) {
+            isIframeFocusedByRemote = focused
+        }
+    }
 
     private val startUrl: String = BuildConfig.START_URL
 
@@ -202,6 +213,9 @@ class MainActivity : AppCompatActivity() {
     private fun configurePhoneControls() {
         if (isTvDevice) {
             swipeRefresh.isEnabled = false
+            swipeRefresh.isFocusable = false
+            swipeRefresh.isFocusableInTouchMode = false
+            swipeRefresh.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
             btnPhoneMenu.visibility = View.GONE
             return
         }
@@ -308,6 +322,7 @@ class MainActivity : AppCompatActivity() {
         webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         webView.isFocusable = true
         webView.isFocusableInTouchMode = true
+        webView.addJavascriptInterface(MarqueeNativeBridge(), "MarqueeNative")
 
         webView.settings.apply {
             javaScriptEnabled = true
@@ -364,13 +379,16 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
+                isIframeFocusedByRemote = false
                 errorOverlay.visibility = View.GONE
+                injectTvFlagIfNeeded(view)
                 updateKeepScreenOn()
                 updatePhoneControlsVisibility()
             }
 
             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                 super.doUpdateVisitedHistory(view, url, isReload)
+                isIframeFocusedByRemote = false
                 // Keep screen awake & button layout accurate across SPA route transitions (/watch/ <-> /)
                 updateKeepScreenOn()
                 updatePhoneControlsVisibility()
@@ -380,6 +398,7 @@ class MainActivity : AppCompatActivity() {
                 super.onPageFinished(view, url)
                 swipeRefresh.isRefreshing = false
                 dismissSplash()
+                injectTvFlagIfNeeded(view)
                 webView.requestFocus()
                 updateKeepScreenOn()
                 updatePhoneControlsVisibility()
@@ -468,6 +487,14 @@ class MainActivity : AppCompatActivity() {
                 exitHtmlFullscreen()
             }
         }
+    }
+
+    private fun injectTvFlagIfNeeded(view: WebView?) {
+        if (!isTvDevice || view == null) return
+        view.evaluateJavascript(
+            "(function(){window.__MARQUEE_IS_TV__=true;window.dispatchEvent(new CustomEvent('marquee:tv-detected'));})();",
+            null
+        )
     }
 
     private fun isCurrentlyWatchingVideo(): Boolean {
@@ -738,6 +765,14 @@ class MainActivity : AppCompatActivity() {
                     customView != null -> {
                         exitHtmlFullscreen()
                     }
+                    isIframeFocusedByRemote -> {
+                        isIframeFocusedByRemote = false
+                        webView.requestFocus()
+                        webView.evaluateJavascript(
+                            "window.dispatchEvent(new CustomEvent('marquee:exit-player-focus'));",
+                            null
+                        )
+                    }
                     errorOverlay.visibility == View.VISIBLE && webView.canGoBack() -> {
                         errorOverlay.visibility = View.GONE
                         updatePhoneControlsVisibility()
@@ -766,6 +801,28 @@ class MainActivity : AppCompatActivity() {
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN) {
+            if (isTvDevice &&
+                splashOverlay.visibility != View.VISIBLE &&
+                errorOverlay.visibility != View.VISIBLE &&
+                customView == null &&
+                updatePromptDialog?.isShowing != true &&
+                downloadDialog?.isShowing != true
+            ) {
+                when (event.keyCode) {
+                    KeyEvent.KEYCODE_DPAD_UP,
+                    KeyEvent.KEYCODE_DPAD_DOWN,
+                    KeyEvent.KEYCODE_DPAD_LEFT,
+                    KeyEvent.KEYCODE_DPAD_RIGHT,
+                    KeyEvent.KEYCODE_DPAD_CENTER,
+                    KeyEvent.KEYCODE_ENTER,
+                    KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                        if (!webView.hasFocus()) {
+                            webView.requestFocus()
+                        }
+                    }
+                }
+            }
+
             when (event.keyCode) {
                 KeyEvent.KEYCODE_MENU -> {
                     showQuickMenu()
@@ -802,6 +859,8 @@ class MainActivity : AppCompatActivity() {
                 } else if ('${action.jsName}' === 'rewind') {
                   v.currentTime = Math.max(0, v.currentTime - 10);
                 }
+              } else {
+                window.dispatchEvent(new CustomEvent('marquee:media-action', { detail: '${action.jsName}' }));
               }
             })();
         """.trimIndent()
@@ -857,6 +916,11 @@ class MainActivity : AppCompatActivity() {
             }
             .setNegativeButton(R.string.menu_close, null)
             .create()
+        menuDialog.setOnDismissListener {
+            if (!isFinishing && !isDestroyed && errorOverlay.visibility != View.VISIBLE) {
+                webView.requestFocus()
+            }
+        }
         menuDialog.show()
     }
 
