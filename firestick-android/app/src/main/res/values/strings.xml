@@ -34,4 +34,5 @@
     <string name="update_open_settings">Open Settings</string>
     <string name="update_permission_manual_title">Allow App Updates Manually</string>
     <string name="update_permission_manual_message">Open Fire TV Settings → My Fire TV → Developer Options → Install Unknown Apps, enable Marquee, and then check for updates again.</string>
+    <string name="phone_menu_description">Open Marquee options menu</string>
 </resources>

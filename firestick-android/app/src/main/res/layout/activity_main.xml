@@ -1,18 +1,43 @@
 <?xml version="1.0" encoding="utf-8"?>
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/rootContainer"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="#08080A"
-    android:keepScreenOn="true">
+    android:background="#08080A">
 
-    <!-- Fullscreen Marquee WebView -->
-    <WebView
-        android:id="@+id/webView"
+    <!-- Fullscreen / Phone Pull-to-Refresh Marquee WebView -->
+    <androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+        android:id="@+id/swipeRefresh"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="#08080A"
-        android:focusable="true"
-        android:focusableInTouchMode="true" />
+        android:background="#08080A">
+
+        <WebView
+            android:id="@+id/webView"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="#08080A"
+            android:focusable="true"
+            android:focusableInTouchMode="true" />
+    </androidx.swiperefreshlayout.widget.SwipeRefreshLayout>
+
+    <!-- Subtle Floating Menu Trigger for Touch Phones (hidden on TV & fullscreen video) -->
+    <ImageButton
+        android:id="@+id/btnPhoneMenu"
+        android:layout_width="42dp"
+        android:layout_height="42dp"
+        android:layout_gravity="bottom|end"
+        android:layout_marginEnd="14dp"
+        android:layout_marginBottom="72dp"
+        android:alpha="0.88"
+        android:background="@drawable/phone_menu_bg"
+        android:contentDescription="@string/phone_menu_description"
+        android:elevation="6dp"
+        android:focusable="false"
+        android:padding="10dp"
+        android:scaleType="centerInside"
+        android:src="@drawable/ic_phone_menu"
+        android:visibility="gone" />
 
     <!-- Fullscreen HTML5 Video Container -->
     <FrameLayout
@@ -65,7 +90,7 @@
             android:indeterminateTint="#E50914" />
     </LinearLayout>
 
-    <!-- D-Pad Friendly Network Error Overlay -->
+    <!-- D-Pad & Touch Friendly Network Error Overlay -->
     <LinearLayout
         android:id="@+id/errorOverlay"
         android:layout_width="match_parent"

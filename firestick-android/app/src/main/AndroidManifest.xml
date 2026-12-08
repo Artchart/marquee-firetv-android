@@ -42,7 +42,7 @@
             android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden|navigation|uiMode"
             android:exported="true"
             android:launchMode="singleTask"
-            android:screenOrientation="sensorLandscape">
+            android:screenOrientation="unspecified">
 
             <!-- Appears in Amazon Fire TV / Android TV Leanback Apps Launcher -->
             <intent-filter>

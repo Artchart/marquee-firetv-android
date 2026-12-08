@@ -1,6 +1,11 @@
 package com.marquee.firetv
 
 import android.annotation.SuppressLint
+import android.app.UiModeManager
+import android.content.Context
+import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Build
@@ -10,6 +15,7 @@ import android.os.Looper
 import android.os.Message
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.WebChromeClient
@@ -20,6 +26,7 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.FrameLayout
+import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
@@ -27,9 +34,11 @@ import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import com.marquee.firetv.update.ApkUpdateInstaller
 import com.marquee.firetv.update.GitHubReleaseChecker
 import com.marquee.firetv.update.InstallLaunchResult
@@ -49,7 +58,10 @@ class MainActivity : AppCompatActivity() {
         REWIND("rewind")
     }
 
+    private lateinit var rootContainer: FrameLayout
+    private lateinit var swipeRefresh: SwipeRefreshLayout
     private lateinit var webView: WebView
+    private lateinit var btnPhoneMenu: ImageButton
     private lateinit var fullscreenContainer: FrameLayout
     private lateinit var splashOverlay: LinearLayout
     private lateinit var errorOverlay: LinearLayout
@@ -75,6 +87,12 @@ class MainActivity : AppCompatActivity() {
 
     private val startUrl: String = BuildConfig.START_URL
 
+    private val isTvDevice: Boolean by lazy {
+        val uiModeManager = getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager
+        uiModeManager?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION ||
+            packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+    }
+
     private val allowedMainFrameHosts = setOf(
         "marquee-movies-tv-streaming.ai.studio",
         "accounts.google.com",
@@ -83,12 +101,13 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        applyOrientationForState()
         setContentView(R.layout.activity_main)
 
-        applyImmersiveFullscreen()
-
+        rootContainer = findViewById(R.id.rootContainer)
+        swipeRefresh = findViewById(R.id.swipeRefresh)
         webView = findViewById(R.id.webView)
+        btnPhoneMenu = findViewById(R.id.btnPhoneMenu)
         fullscreenContainer = findViewById(R.id.fullscreenContainer)
         splashOverlay = findViewById(R.id.splashOverlay)
         errorOverlay = findViewById(R.id.errorOverlay)
@@ -99,14 +118,20 @@ class MainActivity : AppCompatActivity() {
         updatePrefs = UpdatePreferences(this)
         apkInstaller = ApkUpdateInstaller(this)
 
+        setupWindowInsets()
+        applySystemUiMode()
+        configurePhoneControls()
+
         btnRetry.setOnClickListener {
             errorOverlay.visibility = View.GONE
+            updatePhoneControlsVisibility()
             webView.reload()
             webView.requestFocus()
         }
 
         btnGoHome.setOnClickListener {
             errorOverlay.visibility = View.GONE
+            updatePhoneControlsVisibility()
             webView.loadUrl(startUrl)
             webView.requestFocus()
         }
@@ -128,30 +153,149 @@ class MainActivity : AppCompatActivity() {
         webView.saveState(outState)
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applySystemUiMode()
+        updatePhoneControlsVisibility()
+    }
+
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
         if (hasFocus) {
-            applyImmersiveFullscreen()
+            applySystemUiMode()
         }
     }
 
-    private fun applyImmersiveFullscreen() {
-        WindowCompat.setDecorFitsSystemWindows(window, false)
-        val controller = WindowCompat.getInsetsController(window, window.decorView)
-        controller.systemBarsBehavior =
-            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-        controller.hide(WindowInsetsCompat.Type.systemBars())
+    private fun applyOrientationForState() {
+        val desired = if (isTvDevice || customView != null) {
+            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        } else {
+            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+        if (requestedOrientation != desired) {
+            requestedOrientation = desired
+        }
+    }
 
+    private fun setupWindowInsets() {
+        ViewCompat.setOnApplyWindowInsetsListener(rootContainer) { _, insets ->
+            if (isTvDevice || customView != null) {
+                swipeRefresh.setPadding(0, 0, 0, 0)
+            } else {
+                val bars = insets.getInsets(
+                    WindowInsetsCompat.Type.systemBars() or WindowInsetsCompat.Type.displayCutout()
+                )
+                swipeRefresh.setPadding(bars.left, bars.top, bars.right, bars.bottom)
+
+                val density = resources.displayMetrics.density
+                val lp = btnPhoneMenu.layoutParams as? ViewGroup.MarginLayoutParams
+                if (lp != null) {
+                    lp.bottomMargin = (72 * density).toInt() + bars.bottom
+                    lp.setMarginEnd((14 * density).toInt() + bars.right)
+                    btnPhoneMenu.layoutParams = lp
+                }
+            }
+            insets
+        }
+    }
+
+    private fun configurePhoneControls() {
+        if (isTvDevice) {
+            swipeRefresh.isEnabled = false
+            btnPhoneMenu.visibility = View.GONE
+            return
+        }
+
+        swipeRefresh.isEnabled = true
+        swipeRefresh.setColorSchemeColors(0xFFE50914.toInt())
+        swipeRefresh.setProgressBackgroundColorSchemeColor(0xFF141418.toInt())
+        swipeRefresh.setOnChildScrollUpCallback { _, _ ->
+            isTvDevice ||
+                customView != null ||
+                isCurrentlyWatchingVideo() ||
+                webView.scrollY > 0 ||
+                webView.canScrollVertically(-1)
+        }
+        swipeRefresh.setOnRefreshListener {
+            errorOverlay.visibility = View.GONE
+            webView.reload()
+        }
+
+        btnPhoneMenu.setOnClickListener {
+            showQuickMenu()
+        }
+        updatePhoneControlsVisibility()
+    }
+
+    private fun updatePhoneControlsVisibility() {
+        if (isTvDevice) {
+            btnPhoneMenu.visibility = View.GONE
+            swipeRefresh.isEnabled = false
+            return
+        }
+
+        val inFullscreen = customView != null
+        swipeRefresh.isEnabled = !inFullscreen
+
+        val isLandscapeWatch =
+            resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE &&
+                isCurrentlyWatchingVideo()
+        val shouldShowMenu = !inFullscreen &&
+            !isLandscapeWatch &&
+            splashOverlay.visibility != View.VISIBLE &&
+            errorOverlay.visibility != View.VISIBLE
+        btnPhoneMenu.visibility = if (shouldShowMenu) View.VISIBLE else View.GONE
+    }
+
+    private fun updateKeepScreenOn() {
+        if (isTvDevice || isCurrentlyWatchingVideo()) {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        }
+    }
+
+    private fun applySystemUiMode() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         @Suppress("DEPRECATION")
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
-            window.decorView.systemUiVisibility = (
-                View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
-                    or View.SYSTEM_UI_FLAG_FULLSCREEN
-                    or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
-                    or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
-                    or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
-                    or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
-            )
+        window.statusBarColor = 0xFF08080A.toInt()
+        @Suppress("DEPRECATION")
+        window.navigationBarColor = 0xFF08080A.toInt()
+
+        val controller = WindowCompat.getInsetsController(window, window.decorView)
+        controller.isAppearanceLightStatusBars = false
+        controller.isAppearanceLightNavigationBars = false
+
+        if (isTvDevice || customView != null) {
+            controller.systemBarsBehavior =
+                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            controller.hide(WindowInsetsCompat.Type.systemBars())
+
+            @Suppress("DEPRECATION")
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+                window.decorView.systemUiVisibility = (
+                    View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                        or View.SYSTEM_UI_FLAG_FULLSCREEN
+                        or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                        or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                        or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                        or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                )
+            }
+        } else {
+            controller.show(WindowInsetsCompat.Type.systemBars())
+
+            @Suppress("DEPRECATION")
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN)
+                window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
+            }
+        }
+
+        updateKeepScreenOn()
+        if (this::rootContainer.isInitialized) {
+            ViewCompat.requestApplyInsets(rootContainer)
         }
     }
 
@@ -221,12 +365,24 @@ class MainActivity : AppCompatActivity() {
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
                 errorOverlay.visibility = View.GONE
+                updateKeepScreenOn()
+                updatePhoneControlsVisibility()
+            }
+
+            override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
+                super.doUpdateVisitedHistory(view, url, isReload)
+                // Keep screen awake & button layout accurate across SPA route transitions (/watch/ <-> /)
+                updateKeepScreenOn()
+                updatePhoneControlsVisibility()
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
+                swipeRefresh.isRefreshing = false
                 dismissSplash()
                 webView.requestFocus()
+                updateKeepScreenOn()
+                updatePhoneControlsVisibility()
 
                 if (!hasTriggeredStartupUpdateCheck) {
                     hasTriggeredStartupUpdateCheck = true
@@ -244,6 +400,7 @@ class MainActivity : AppCompatActivity() {
             ) {
                 super.onReceivedError(view, request, error)
                 if (request?.isForMainFrame == true) {
+                    swipeRefresh.isRefreshing = false
                     dismissSplash()
                     val reason = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                         error?.description?.toString()
@@ -256,6 +413,7 @@ class MainActivity : AppCompatActivity() {
                         getString(R.string.error_subtitle)
                     }
                     errorOverlay.visibility = View.VISIBLE
+                    updatePhoneControlsVisibility()
                     btnRetry.requestFocus()
                 }
             }
@@ -288,6 +446,7 @@ class MainActivity : AppCompatActivity() {
 
                 customView = view
                 customViewCallback = callback
+                swipeRefresh.isRefreshing = false
 
                 fullscreenContainer.addView(
                     view,
@@ -297,9 +456,12 @@ class MainActivity : AppCompatActivity() {
                     )
                 )
                 fullscreenContainer.visibility = View.VISIBLE
-                webView.visibility = View.GONE
+                swipeRefresh.visibility = View.GONE
                 fullscreenContainer.requestFocus()
-                applyImmersiveFullscreen()
+
+                applyOrientationForState()
+                applySystemUiMode()
+                updatePhoneControlsVisibility()
             }
 
             override fun onHideCustomView() {
@@ -544,12 +706,15 @@ class MainActivity : AppCompatActivity() {
         val view = customView ?: return
         fullscreenContainer.removeView(view)
         fullscreenContainer.visibility = View.GONE
-        webView.visibility = View.VISIBLE
+        swipeRefresh.visibility = View.VISIBLE
         customViewCallback?.onCustomViewHidden()
         customView = null
         customViewCallback = null
         webView.requestFocus()
-        applyImmersiveFullscreen()
+
+        applyOrientationForState()
+        applySystemUiMode()
+        updatePhoneControlsVisibility()
     }
 
     private fun dismissSplash() {
@@ -561,6 +726,7 @@ class MainActivity : AppCompatActivity() {
             .setDuration(220)
             .withEndAction {
                 splashOverlay.visibility = View.GONE
+                updatePhoneControlsVisibility()
             }
             .start()
     }
@@ -574,6 +740,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     errorOverlay.visibility == View.VISIBLE && webView.canGoBack() -> {
                         errorOverlay.visibility = View.GONE
+                        updatePhoneControlsVisibility()
                         webView.goBack()
                     }
                     webView.canGoBack() -> {
@@ -601,7 +768,7 @@ class MainActivity : AppCompatActivity() {
         if (event.action == KeyEvent.ACTION_DOWN) {
             when (event.keyCode) {
                 KeyEvent.KEYCODE_MENU -> {
-                    showFireTvMenu()
+                    showQuickMenu()
                     return true
                 }
                 KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
@@ -641,7 +808,7 @@ class MainActivity : AppCompatActivity() {
         webView.evaluateJavascript(script, null)
     }
 
-    private fun showFireTvMenu() {
+    private fun showQuickMenu() {
         val items = arrayOf(
             getString(R.string.menu_home),
             getString(R.string.menu_search),
@@ -657,17 +824,20 @@ class MainActivity : AppCompatActivity() {
                 when (which) {
                     0 -> {
                         errorOverlay.visibility = View.GONE
+                        updatePhoneControlsVisibility()
                         webView.loadUrl(startUrl)
                         webView.requestFocus()
                     }
                     1 -> {
                         errorOverlay.visibility = View.GONE
+                        updatePhoneControlsVisibility()
                         val searchUrl = Uri.parse(startUrl).buildUpon().appendPath("search").build().toString()
                         webView.loadUrl(searchUrl)
                         webView.requestFocus()
                     }
                     2 -> {
                         errorOverlay.visibility = View.GONE
+                        updatePhoneControlsVisibility()
                         webView.reload()
                         webView.requestFocus()
                     }
@@ -676,6 +846,7 @@ class MainActivity : AppCompatActivity() {
                     }
                     4 -> {
                         errorOverlay.visibility = View.GONE
+                        updatePhoneControlsVisibility()
                         webView.clearCache(true)
                         webView.reload()
                         webView.requestFocus()
@@ -692,7 +863,9 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         webView.onResume()
-        applyImmersiveFullscreen()
+        applyOrientationForState()
+        applySystemUiMode()
+        updatePhoneControlsVisibility()
 
         val pending = updatePrefs.getPendingInstall()
         if (pending != null &&
