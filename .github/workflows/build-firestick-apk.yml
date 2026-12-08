@@ -68,14 +68,18 @@ jobs:
             exit 1
           fi
 
-          echo "$KEYSTORE_B64" | base64 --decode > release.keystore
+          printf '%s' "$KEYSTORE_B64" | tr -d '[:space:]' | base64 --decode > release.keystore
           if [ ! -s release.keystore ]; then
             echo "::error::Decoded release.keystore is empty or invalid."
             exit 1
           fi
 
-          printf 'storeFile=release.keystore\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
-            "$KEYSTORE_PASS" "$KEY_ALIAS" "$KEY_PASS" > keystore.properties
+          if ! keytool -list -keystore release.keystore -storepass "$KEYSTORE_PASS" -alias "$KEY_ALIAS" >/dev/null 2>&1; then
+            echo "::error::Failed to open decoded release.keystore or locate alias '$KEY_ALIAS'. Check ANDROID_KEYSTORE_BASE64, ANDROID_KEYSTORE_PASSWORD, and ANDROID_KEY_ALIAS."
+            exit 1
+          fi
+
+          python3 -c 'import os; e=lambda s: s.replace("\\","\\\\").replace("=","\\=").replace(":","\\:").replace("#","\\#").replace("!","\\!"); f=open("keystore.properties","w"); f.write("storeFile=release.keystore\nstorePassword="+e(os.environ["KEYSTORE_PASS"])+"\nkeyAlias="+e(os.environ["KEY_ALIAS"])+"\nkeyPassword="+e(os.environ["KEY_PASS"])+"\n")'
 
       - name: Compute next monotonic versionCode and versionName
         id: version
@@ -196,29 +200,56 @@ jobs:
           PREV_CERT_SHA256: ${{ steps.version.outputs.prev_cert_sha256 }}
         run: |
           mkdir -p dist-apk
-          APK_PATH=$(find firestick-android/app/build/outputs/apk/release -name "*.apk" | head -n 1)
-          if [ -z "$APK_PATH" ]; then
-            echo "::error::Release APK was not generated."
+          RELEASE_DIR="firestick-android/app/build/outputs/apk/release"
+          if [ ! -d "$RELEASE_DIR" ]; then
+            echo "::error::Release APK output directory not found: $RELEASE_DIR"
             exit 1
           fi
+          echo "Contents of $RELEASE_DIR:"
+          ls -la "$RELEASE_DIR"
 
-          APKSIGNER=$(find "$ANDROID_HOME/build-tools" -name "apksigner" | sort -V | tail -n 1)
-          if [ -z "$APKSIGNER" ]; then
-            echo "::error::apksigner not found in ANDROID_HOME/build-tools."
-            exit 1
+          APK_PATH=""
+          if [ -f "$RELEASE_DIR/app-release.apk" ]; then
+            APK_PATH="$RELEASE_DIR/app-release.apk"
+          else
+            APK_PATH=$(find "$RELEASE_DIR" -maxdepth 1 -type f -name "*.apk" ! -name "*-unsigned.apk" ! -name "*-unaligned.apk" | sort | head -n 1)
           fi
 
-          SIGN_OUTPUT=$("$APKSIGNER" verify --verbose --print-certs "$APK_PATH")
+          if [ -z "$APK_PATH" ] || [ ! -f "$APK_PATH" ]; then
+            echo "::error::Signed release APK was not generated in $RELEASE_DIR."
+            exit 1
+          fi
+          echo "Verifying APK: $APK_PATH"
+
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          APKSIGNER="$SDK_ROOT/build-tools/34.0.0/apksigner"
+          if [ ! -x "$APKSIGNER" ]; then
+            APKSIGNER=$(find "$SDK_ROOT/build-tools" -type f -name "apksigner" 2>/dev/null | sort -V | tail -n 1)
+          fi
+          if [ -z "$APKSIGNER" ] || [ ! -x "$APKSIGNER" ]; then
+            echo "::error::apksigner not found under $SDK_ROOT/build-tools."
+            exit 1
+          fi
+          echo "Using apksigner: $APKSIGNER"
+
+          set +e
+          SIGN_OUTPUT=$("$APKSIGNER" verify --verbose --print-certs "$APK_PATH" 2>&1)
+          VERIFY_STATUS=$?
+          set -e
           echo "$SIGN_OUTPUT"
+          if [ "$VERIFY_STATUS" -ne 0 ]; then
+            echo "::error::apksigner verify failed with exit code $VERIFY_STATUS for $APK_PATH."
+            exit "$VERIFY_STATUS"
+          fi
 
           CERT_SHA256=$(echo "$SIGN_OUTPUT" | sed -n 's/.*Signer #1 certificate SHA-256 digest:[[:space:]]*\([a-fA-F0-9]\{64\}\).*/\1/p' | head -n 1 | tr '[:upper:]' '[:lower:]')
           if [ -z "$CERT_SHA256" ]; then
-            echo "::error::Could not extract Signer #1 SHA-256 certificate digest."
+            echo "::error::Could not extract Signer #1 SHA-256 certificate digest from apksigner output."
             exit 1
           fi
 
           if [ -n "$EXPECTED_CERT_SHA256" ]; then
-            NORM_EXP=$(echo "$EXPECTED_CERT_SHA256" | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]:')
+            NORM_EXP=$(echo "$EXPECTED_CERT_SHA256" | sed -E 's/^sha-?256[[:space:]]*:[[:space:]]*//I' | tr '[:upper:]' '[:lower:]' | tr -d '[:space:]:')
             if [ "$CERT_SHA256" != "$NORM_EXP" ]; then
               echo "::error::Signing certificate SHA-256 ($CERT_SHA256) does not match ANDROID_SIGNING_CERT_SHA256 ($NORM_EXP)."
               exit 1
