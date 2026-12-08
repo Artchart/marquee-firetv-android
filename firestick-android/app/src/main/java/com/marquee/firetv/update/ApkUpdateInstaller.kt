@@ -167,23 +167,28 @@ class ApkUpdateInstaller(private val context: Context) {
                 return false
             }
 
-            val totalBytes = connection.contentLengthLong.takeIf { it > 0 } ?: expectedSize
+            val contentLength = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                connection.contentLengthLong
+            } else {
+                connection.contentLength.toLong()
+            }
+            val totalBytes = contentLength.takeIf { it > 0L } ?: expectedSize
             connection.inputStream.use { input ->
                 FileOutputStream(destFile).use { output ->
                     val buffer = ByteArray(16 * 1024)
-                    var downloaded = 0L
-                    var lastPercent = -1
+                    var downloadedBytes = 0L
+                    var lastReportedPercent = -1
                     while (true) {
                         if (cancelled.get()) return false
-                        val read = input.read(buffer)
-                        if (read == -1) break
-                        output.write(buffer, 0, read)
-                        downloaded += read
-                        if (totalBytes > 0) {
-                            val pct = ((downloaded * 100L) / totalBytes).toInt().coerceIn(0, 100)
-                            if (pct != lastPercent) {
-                                lastPercent = pct
-                                onProgress(pct)
+                        val bytesRead = input.read(buffer)
+                        if (bytesRead == -1) break
+                        output.write(buffer, 0, bytesRead)
+                        downloadedBytes += bytesRead
+                        if (totalBytes > 0L) {
+                            val percent = ((downloadedBytes * 100L) / totalBytes).toInt().coerceIn(0, 100)
+                            if (percent != lastReportedPercent) {
+                                lastReportedPercent = percent
+                                onProgress(percent)
                             }
                         }
                     }

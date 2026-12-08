@@ -1,6 +1,7 @@
 package com.marquee.firetv.update
 
 import org.json.JSONArray
+import org.json.JSONException
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -60,7 +61,7 @@ class GitHubReleaseChecker(
 
             val parsed = parseReleaseObject(json) ?: return UpdateCheckResult.UpToDate
             UpdateCheckResult.UpdateAvailable(parsed)
-        } catch (e: Exception) {
+        } catch (e: JSONException) {
             UpdateCheckResult.Error(e.message ?: "Invalid release metadata.")
         }
     }
@@ -72,7 +73,7 @@ class GitHubReleaseChecker(
                 return null
             }
             parseReleaseObject(json)
-        } catch (_: Exception) {
+        } catch (_: JSONException) {
             null
         }
     }
