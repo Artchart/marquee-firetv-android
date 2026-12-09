@@ -1,10 +1,39 @@
-import { AlertCircle, Check, Disc, Layers, Loader2, Server, Volume2 } from 'lucide-react';
+import {
+  AlertCircle,
+  Captions,
+  Check,
+  Disc,
+  Gauge,
+  Layers,
+  Loader2,
+  Maximize,
+  Minimize,
+  Pause,
+  Play,
+  RotateCcw,
+  RotateCw,
+  Server,
+  Volume2,
+  VolumeX,
+} from 'lucide-react';
 import type { ProviderServerOption } from '../providers/types';
 
 export interface PlayerTrackOption {
   value: string | number;
   label: string;
   state?: string;
+}
+
+export interface RemotePlayerControlState {
+  ready: boolean;
+  paused: boolean;
+  muted: boolean;
+  volume: number;
+  isFullscreen: boolean;
+  qualities: PlayerTrackOption[];
+  activeQualityValue: string | number | null;
+  subtitles: PlayerTrackOption[];
+  activeSubtitleValue: string | number | null;
 }
 
 interface PlayerSourceVariantsProps {
@@ -19,11 +48,19 @@ interface PlayerSourceVariantsProps {
   providerServerOptions?: readonly ProviderServerOption[];
   activeProviderServer?: string;
   providerServerNote?: string;
+  remoteControls?: RemotePlayerControlState | null;
   notice: string | null;
   onSelectAudio: (value: string | number) => void;
   onSelectSource: (value: string | number) => void;
   onSelectServer: (value: string | number) => void;
   onSelectProviderServer?: (value: string) => void;
+  onRemotePlayPause?: () => void;
+  onRemoteSeek?: (seconds: number) => void;
+  onRemoteToggleMute?: () => void;
+  onRemoteVolumeStep?: (delta: number) => void;
+  onRemoteToggleFullscreen?: () => void;
+  onSelectQuality?: (value: string | number) => void;
+  onSelectSubtitle?: (value: string | number) => void;
   onDismissNotice: () => void;
 }
 
@@ -47,11 +84,19 @@ export function PlayerSourceVariants({
   providerServerOptions,
   activeProviderServer,
   providerServerNote,
+  remoteControls,
   notice,
   onSelectAudio,
   onSelectSource,
   onSelectServer,
   onSelectProviderServer,
+  onRemotePlayPause,
+  onRemoteSeek,
+  onRemoteToggleMute,
+  onRemoteVolumeStep,
+  onRemoteToggleFullscreen,
+  onSelectQuality,
+  onSelectSubtitle,
   onDismissNotice,
 }: PlayerSourceVariantsProps) {
   const usableServers = servers.filter((s) => s.state !== 'failed');
@@ -59,6 +104,9 @@ export function PlayerSourceVariants({
   const hasMultipleSources = sources.length > 1;
   const hasMultipleServers = usableServers.length > 1;
   const hasProviderServers = Boolean(providerServerOptions && providerServerOptions.length > 1);
+  const hasRemoteTransport = Boolean(remoteControls?.ready);
+  const hasQualities = Boolean(remoteControls?.ready && remoteControls.qualities.length > 1);
+  const hasSubtitles = Boolean(remoteControls?.ready && remoteControls.subtitles.length > 1);
 
   if (
     !discovering &&
@@ -66,17 +114,26 @@ export function PlayerSourceVariants({
     !hasMultipleSources &&
     !hasMultipleServers &&
     !hasProviderServers &&
+    !hasRemoteTransport &&
+    !hasQualities &&
+    !hasSubtitles &&
     !notice
   ) {
     return null;
   }
 
+  const volumePercent = remoteControls
+    ? remoteControls.muted
+      ? 0
+      : Math.round(Math.max(0, Math.min(1, remoteControls.volume)) * 100)
+    : 100;
+
   return (
     <div className="mb-3 rounded-xl bg-[#111116] border border-white/8 p-3.5 sm:p-4 space-y-3">
-      {discovering && !hasMultipleAudios && !hasMultipleSources && !hasMultipleServers && (
+      {discovering && !hasMultipleAudios && !hasMultipleSources && !hasMultipleServers && !hasRemoteTransport && (
         <div className="flex items-center gap-2 text-xs text-zinc-400">
           <Loader2 className="w-3.5 h-3.5 text-[#E50914] animate-spin shrink-0" />
-          <span>Checking {providerName} for multi-audio tracks and dubbed source variants...</span>
+          <span>Checking {providerName} for remote controls, audio tracks, and dubbed source variants...</span>
         </div>
       )}
 
@@ -96,7 +153,123 @@ export function PlayerSourceVariants({
         </div>
       )}
 
-      {/* Documented URL-param server/source variants (e.g., OllyEmbed ?server=Hindi / 1-12, VidSrc Multi ?p=netmirror, EmbedWave ?server=) */}
+      {/* Real, API-backed remote transport & volume controls (only rendered for providers exposing a documented control API, e.g. VidRift) */}
+      {hasRemoteTransport && remoteControls && (
+        <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-200 whitespace-nowrap shrink-0 sm:min-w-[140px]">
+            <Play className="w-3.5 h-3.5 text-[#E50914] fill-current" />
+            <span>{providerName} Remote</span>
+          </div>
+          <div
+            data-tv-row="remote-playback-controls"
+            className="flex items-center gap-2 overflow-x-auto no-scrollbar py-2.5 px-2 -mx-2"
+          >
+            {onRemotePlayPause && (
+              <button
+                type="button"
+                onClick={onRemotePlayPause}
+                className="min-h-[38px] px-3.5 py-1.5 rounded-lg bg-[#E50914] hover:bg-[#F40A17] text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {remoteControls.paused ? (
+                  <>
+                    <Play className="w-3.5 h-3.5 fill-current shrink-0" />
+                    <span>Play</span>
+                  </>
+                ) : (
+                  <>
+                    <Pause className="w-3.5 h-3.5 shrink-0" />
+                    <span>Pause</span>
+                  </>
+                )}
+              </button>
+            )}
+
+            {onRemoteSeek && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onRemoteSeek(-10)}
+                  className="min-h-[38px] px-3 py-1.5 rounded-lg bg-white/6 hover:bg-white/12 border border-white/10 text-zinc-200 text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5 shrink-0" />
+                  <span>-10s</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onRemoteSeek(10)}
+                  className="min-h-[38px] px-3 py-1.5 rounded-lg bg-white/6 hover:bg-white/12 border border-white/10 text-zinc-200 text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <RotateCw className="w-3.5 h-3.5 shrink-0" />
+                  <span>+10s</span>
+                </button>
+              </>
+            )}
+
+            {onRemoteToggleMute && (
+              <button
+                type="button"
+                onClick={onRemoteToggleMute}
+                aria-pressed={remoteControls.muted}
+                className={`min-h-[38px] px-3 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer ${
+                  remoteControls.muted
+                    ? 'bg-amber-500/20 border-amber-500/40 text-amber-200'
+                    : 'bg-white/6 hover:bg-white/12 border-white/10 text-zinc-200'
+                }`}
+              >
+                {remoteControls.muted ? (
+                  <VolumeX className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <Volume2 className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>{remoteControls.muted ? 'Unmute' : `Mute (${volumePercent}%)`}</span>
+              </button>
+            )}
+
+            {onRemoteVolumeStep && (
+              <>
+                <button
+                  type="button"
+                  onClick={() => onRemoteVolumeStep(-0.15)}
+                  aria-label="Decrease player volume"
+                  className="min-h-[38px] px-3 py-1.5 rounded-lg bg-white/6 hover:bg-white/12 border border-white/10 text-zinc-200 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Vol -
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onRemoteVolumeStep(0.15)}
+                  aria-label="Increase player volume"
+                  className="min-h-[38px] px-3 py-1.5 rounded-lg bg-white/6 hover:bg-white/12 border border-white/10 text-zinc-200 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Vol +
+                </button>
+              </>
+            )}
+
+            {onRemoteToggleFullscreen && (
+              <button
+                type="button"
+                onClick={onRemoteToggleFullscreen}
+                className="min-h-[38px] px-3 py-1.5 rounded-lg bg-white/6 hover:bg-white/12 border border-white/10 text-zinc-200 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                {remoteControls.isFullscreen ? (
+                  <>
+                    <Minimize className="w-3.5 h-3.5 shrink-0" />
+                    <span>Exit Full</span>
+                  </>
+                ) : (
+                  <>
+                    <Maximize className="w-3.5 h-3.5 shrink-0" />
+                    <span>Fullscreen</span>
+                  </>
+                )}
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Documented URL-param server/source variants */}
       {hasProviderServers && providerServerOptions && onSelectProviderServer && (
         <div className="space-y-2">
           <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
@@ -140,7 +313,7 @@ export function PlayerSourceVariants({
         </div>
       )}
 
-      {/* Type A: Multi-audio tracks inside the active stream */}
+      {/* Multi-audio tracks inside the active stream */}
       {hasMultipleAudios && (
         <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
           <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-200 whitespace-nowrap shrink-0 sm:min-w-[140px]">
@@ -173,7 +346,73 @@ export function PlayerSourceVariants({
         </div>
       )}
 
-      {/* Type B: Separate dubbed / language video sources exposed by the provider */}
+      {/* Subtitles / CC options when exposed by documented provider API */}
+      {hasSubtitles && remoteControls && onSelectSubtitle && (
+        <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-200 whitespace-nowrap shrink-0 sm:min-w-[140px]">
+            <Captions className="w-3.5 h-3.5 text-[#E50914]" />
+            <span>Subtitles (CC)</span>
+          </div>
+          <div
+            data-tv-row="subtitle-tracks"
+            className="flex items-center gap-2 overflow-x-auto no-scrollbar py-2.5 px-2 -mx-2"
+          >
+            {remoteControls.subtitles.map((sub) => {
+              const active = isMatchingValue(remoteControls.activeSubtitleValue, sub.value);
+              return (
+                <button
+                  key={`sub-${String(sub.value)}-${sub.label}`}
+                  type="button"
+                  onClick={() => onSelectSubtitle(sub.value)}
+                  className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    active
+                      ? 'bg-[#E50914] text-white'
+                      : 'bg-white/6 hover:bg-white/12 text-zinc-200 border border-white/10'
+                  }`}
+                >
+                  {active && <Check className="w-3.5 h-3.5 shrink-0" />}
+                  <span>{sub.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Video Quality options when exposed by documented provider API */}
+      {hasQualities && remoteControls && onSelectQuality && (
+        <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
+          <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-200 whitespace-nowrap shrink-0 sm:min-w-[140px]">
+            <Gauge className="w-3.5 h-3.5 text-[#E50914]" />
+            <span>Quality</span>
+          </div>
+          <div
+            data-tv-row="quality-options"
+            className="flex items-center gap-2 overflow-x-auto no-scrollbar py-2.5 px-2 -mx-2"
+          >
+            {remoteControls.qualities.map((q) => {
+              const active = isMatchingValue(remoteControls.activeQualityValue, q.value);
+              return (
+                <button
+                  key={`quality-${String(q.value)}-${q.label}`}
+                  type="button"
+                  onClick={() => onSelectQuality(q.value)}
+                  className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    active
+                      ? 'bg-[#E50914] text-white'
+                      : 'bg-white/6 hover:bg-white/12 text-zinc-200 border border-white/10'
+                  }`}
+                >
+                  {active && <Check className="w-3.5 h-3.5 shrink-0" />}
+                  <span>{q.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Separate dubbed / language video sources exposed by the provider */}
       {hasMultipleSources && (
         <div className="flex flex-col sm:flex-row sm:items-center gap-2.5">
           <div className="flex items-center gap-1.5 text-xs font-semibold text-zinc-200 whitespace-nowrap shrink-0 sm:min-w-[140px]">

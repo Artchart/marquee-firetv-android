@@ -1,8 +1,8 @@
-import { ArrowLeft, RotateCcw, Shield, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, Gamepad2, MousePointer, RotateCcw, Shield, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { getEnabledProviders } from '../providers/adapters';
 import type { ProviderId } from '../providers/types';
-import { getShieldEnvironmentCapabilities } from '../shield/protection';
+import { getShieldEnvironmentCapabilities, isMarqueeShieldActive } from '../shield/protection';
 import { countRulesetDomains } from '../shield/ruleset';
 import {
   applyCustomRulesetFromJson,
@@ -14,6 +14,7 @@ import {
   updateShieldSettings,
   useMarqueeShield,
 } from '../shield/storage';
+import { useRemoteControlMode } from '../utils/remoteControlMode';
 
 interface SettingsPageProps {
   onBack: () => void;
@@ -33,6 +34,7 @@ const PROVIDER_COMPATIBILITY_NOTES: Partial<Record<ProviderId, string>> = {
 
 export function SettingsPage({ onBack }: SettingsPageProps) {
   const { settings, stats, ruleset, isCustomRuleset } = useMarqueeShield();
+  const { mode: remoteControlMode, setMode: setRemoteControlMode } = useRemoteControlMode();
   const enabledProviders = useMemo(() => getEnabledProviders(), []);
   const rulesetCounts = useMemo(() => countRulesetDomains(ruleset), [ruleset]);
   const envCapabilities = useMemo(() => getShieldEnvironmentCapabilities(), []);
@@ -106,14 +108,112 @@ export function SettingsPage({ onBack }: SettingsPageProps) {
               manifests, subtitles, and provider audio switching uninterrupted.
             </p>
           </div>
-          <div className="text-xs sm:text-sm font-medium text-zinc-300 whitespace-nowrap shrink-0">
-            Status:{' '}
-            <span className={settings.enabled ? 'text-emerald-400 font-semibold' : 'text-zinc-400'}>
-              {settings.enabled ? 'Shield Enabled' : 'Shield Disabled'}
-            </span>
+          <div className="inline-flex items-center gap-2 text-xs sm:text-sm font-medium text-zinc-300 whitespace-nowrap shrink-0">
+            <span>Status:</span>
+            {isMarqueeShieldActive(settings) ? (
+              <span className="inline-flex items-center gap-1.5 text-emerald-400 font-semibold">
+                <ShieldCheck className="w-4 h-4 shrink-0" />
+                <span>Shield Active</span>
+              </span>
+            ) : (
+              <span className="inline-flex items-center gap-1.5 text-red-400 font-semibold">
+                <ShieldAlert className="w-4 h-4 shrink-0" />
+                <span>{settings.enabled ? 'Shield Inactive' : 'Shield Disabled'}</span>
+              </span>
+            )}
           </div>
         </div>
       </div>
+
+      {/* Remote Control Mode (Button Mode / Mouse Mode) */}
+      <section className="rounded-2xl bg-[#111116] border border-white/8 p-5 sm:p-7 mb-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-white/8">
+          <div className="flex items-start gap-3.5">
+            <div className="w-11 h-11 rounded-xl flex items-center justify-center shrink-0 border bg-[#E50914]/15 border-[#E50914]/35 text-[#E50914]">
+              {remoteControlMode === 'mouse' ? (
+                <MousePointer className="w-5 h-5" />
+              ) : (
+                <Gamepad2 className="w-5 h-5" />
+              )}
+            </div>
+            <div>
+              <h2 className="font-display text-lg sm:text-xl font-bold text-white">
+                Remote Control Mode
+              </h2>
+              <p className="mt-1 text-sm text-zinc-400 leading-relaxed">
+                Switch between directional remote navigation and a remote-controlled on-screen
+                pointer at any time without restarting playback.
+              </p>
+            </div>
+          </div>
+
+          <div className="text-xs sm:text-sm font-medium text-zinc-300 whitespace-nowrap shrink-0">
+            Active:{' '}
+            <span className="text-white font-semibold">
+              {remoteControlMode === 'mouse' ? 'Mouse Mode' : 'Button Mode'}
+            </span>
+          </div>
+        </div>
+
+        <div
+          role="radiogroup"
+          aria-label="Remote Control Mode"
+          data-tv-row="remote-control-mode"
+          className="mt-5 grid grid-cols-1 md:grid-cols-2 gap-4"
+        >
+          <button
+            type="button"
+            role="radio"
+            aria-checked={remoteControlMode === 'button'}
+            onClick={() => setRemoteControlMode('button')}
+            className={`text-left rounded-xl p-4 border transition-colors cursor-pointer ${
+              remoteControlMode === 'button'
+                ? 'bg-[#E50914]/15 border-[#E50914] text-white'
+                : 'bg-[#0B0B0F] hover:bg-white/6 border-white/10 text-zinc-200'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-3">
+              <span className="inline-flex items-center gap-2 font-display text-base font-bold text-white">
+                <Gamepad2 className="w-4 h-4 text-[#E50914]" />
+                <span>Button Mode</span>
+              </span>
+              <span className="text-xs font-semibold text-zinc-300">
+                {remoteControlMode === 'button' ? 'Selected' : 'Default'}
+              </span>
+            </div>
+            <p className="mt-2 text-xs text-zinc-400 leading-relaxed">
+              Traditional TV remote D-pad navigation. Moves cleanly between posters, buttons,
+              servers, and controls with visible focus rings.
+            </p>
+          </button>
+
+          <button
+            type="button"
+            role="radio"
+            aria-checked={remoteControlMode === 'mouse'}
+            onClick={() => setRemoteControlMode('mouse')}
+            className={`text-left rounded-xl p-4 border transition-colors cursor-pointer ${
+              remoteControlMode === 'mouse'
+                ? 'bg-[#E50914]/15 border-[#E50914] text-white'
+                : 'bg-[#0B0B0F] hover:bg-white/6 border-white/10 text-zinc-200'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-3">
+              <span className="inline-flex items-center gap-2 font-display text-base font-bold text-white">
+                <MousePointer className="w-4 h-4 text-[#E50914]" />
+                <span>Mouse Mode</span>
+              </span>
+              <span className="text-xs font-semibold text-zinc-300">
+                {remoteControlMode === 'mouse' ? 'Selected' : 'Pointer'}
+              </span>
+            </div>
+            <p className="mt-2 text-xs text-zinc-400 leading-relaxed">
+              Displays an on-screen pointer controlled by your remote D-pad (OK clicks under the
+              pointer). Uses native touch dispatch on Fire TV Android to interact with player UIs.
+            </p>
+          </button>
+        </div>
+      </section>
 
       {/* Core Shield Toggle & Counters */}
       <section className="rounded-2xl bg-[#111116] border border-white/8 p-5 sm:p-7 mb-6">

@@ -1,9 +1,12 @@
 import { useEffect, useRef } from 'react';
+import type { RemoteControlMode } from '../utils/remoteControlMode';
+import { isTvEnvironment, syncTvDeviceAttribute } from '../utils/tvEnvironment';
 import type { NavDirection } from './useRouter';
 
 interface UseTvNavigationOptions {
   routeKey: string;
   navDirection?: NavDirection;
+  controlMode?: RemoteControlMode;
   onBack: () => void;
 }
 
@@ -24,19 +27,11 @@ const FOCUSABLE_SELECTOR = [
   '[data-tv-focusable="true"]',
 ].join(', ');
 
-function isTvEnvironment(): boolean {
-  if (typeof window === 'undefined') return false;
-  if (window.__MARQUEE_IS_TV__ === true) return true;
-  const ua = typeof navigator !== 'undefined' ? navigator.userAgent : '';
-  return /\b(AFT[A-Z0-9]*|FireTV|Android TV|GoogleTV|SMART-TV|SmartTV|BRAVIA|MIBOX|SHIELD|TPM\d+)\b/i.test(
-    ua
-  );
-}
 
 function isElementNavigable(el: HTMLElement): boolean {
   if (el.dataset.tvSkip === 'true') return false;
   if (el.tabIndex < 0) return false;
-  if (el.tagName === 'IFRAME') return false;
+  if (el.tagName === 'IFRAME' && el.dataset.tvFocusable !== 'true') return false;
   if (el.closest('[aria-hidden="true"]')) return false;
 
   const style = window.getComputedStyle(el);
@@ -132,6 +127,20 @@ function isBackKey(e: KeyboardEvent): boolean {
   );
 }
 
+function isVolumeKey(e: KeyboardEvent): boolean {
+  return (
+    e.key === 'AudioVolumeUp' ||
+    e.key === 'AudioVolumeDown' ||
+    e.key === 'AudioVolumeMute' ||
+    e.key === 'VolumeUp' ||
+    e.key === 'VolumeDown' ||
+    e.key === 'VolumeMute' ||
+    e.keyCode === 173 ||
+    e.keyCode === 174 ||
+    e.keyCode === 175
+  );
+}
+
 function getMediaKeyAction(e: KeyboardEvent): 'toggle' | 'forward' | 'rewind' | null {
   if (
     e.key === 'MediaPlayPause' ||
@@ -185,7 +194,7 @@ function scrollFocusedIntoView(el: HTMLElement) {
       return;
     }
     const rect = el.getBoundingClientRect();
-    const topSafe = 86;
+    const topSafe = document.documentElement.dataset.tvDevice === 'true' ? 58 : 86;
     const bottomNavEl = document.querySelector<HTMLElement>('[data-tv-bottom-nav="true"]');
     const hasBottomNav =
       bottomNavEl && window.getComputedStyle(bottomNavEl).display !== 'none';
@@ -338,9 +347,61 @@ function getElementFocusKey(el: HTMLElement): string | null {
   return null;
 }
 
+function findInitialFocusElement(
+  allElements: HTMLElement[],
+  savedKey: string | null
+): { element: HTMLElement; shouldScroll: boolean } {
+  const isScrolled = window.scrollY > 120;
+
+  if (savedKey) {
+    const matched = savedKey.startsWith('#')
+      ? document.getElementById(savedKey.slice(1))
+      : Array.from(document.querySelectorAll<HTMLElement>('[data-tv-focus-key]')).find(
+          (node) => node.dataset.tvFocusKey === savedKey
+        );
+    if (matched && isElementNavigable(matched)) {
+      const rect = matched.getBoundingClientRect();
+      const inView = rect.bottom >= 60 && rect.top <= window.innerHeight + 120;
+      if (!isScrolled || inView) {
+        return { element: matched, shouldScroll: !inView };
+      }
+    }
+  }
+
+  if (isScrolled) {
+    const mainCandidates = allElements.filter(
+      (el) => !el.closest('header') && !el.closest('[data-tv-bottom-nav="true"]')
+    );
+    const viewportMid = window.innerHeight * 0.5;
+    let bestInView: HTMLElement | null = null;
+    let bestDist = Number.POSITIVE_INFINITY;
+
+    for (const el of mainCandidates) {
+      const rect = el.getBoundingClientRect();
+      if (rect.bottom < 72 || rect.top > window.innerHeight - 20) continue;
+      const dist = Math.abs((rect.top + rect.bottom) / 2 - viewportMid);
+      if (dist < bestDist) {
+        bestDist = dist;
+        bestInView = el;
+      }
+    }
+
+    if (bestInView) {
+      return { element: bestInView, shouldScroll: false };
+    }
+  }
+
+  const initial =
+    allElements.find((el) => el.dataset.tvAutofocus === 'true') ||
+    allElements.find((el) => !el.closest('header')) ||
+    allElements[0];
+  return { element: initial, shouldScroll: true };
+}
+
 export function useTvNavigation({
   routeKey,
   navDirection = 'push',
+  controlMode = 'button',
   onBack,
 }: UseTvNavigationOptions) {
   const tvModeActiveRef = useRef(false);
@@ -348,6 +409,7 @@ export function useTvNavigation({
   const routeKeyRef = useRef(routeKey);
   const focusHistoryMapRef = useRef<Map<string, string>>(new Map());
   const userInteractedOnRouteRef = useRef(false);
+  const prevControlModeRef = useRef<RemoteControlMode>(controlMode);
 
   routeKeyRef.current = routeKey;
 
@@ -366,9 +428,38 @@ export function useTvNavigation({
     }
   };
 
+  // Handle switching between Button Mode and Mouse Mode seamlessly without interrupting playback
+  useEffect(() => {
+    const prev = prevControlModeRef.current;
+    prevControlModeRef.current = controlMode;
+
+    if (controlMode === 'mouse') {
+      tvModeActiveRef.current = false;
+      document.documentElement.removeAttribute('data-tv-nav');
+      return;
+    }
+
+    if (prev === 'mouse' && controlMode === 'button') {
+      if (isTvEnvironment()) {
+        enableTvMode();
+      }
+      const active = document.activeElement as HTMLElement | null;
+      if (!active || active === document.body) {
+        const fallback =
+          document.querySelector<HTMLElement>('[data-tv-autofocus="true"]') ||
+          getAllNavigableElements().find((el) => !el.closest('header'));
+        if (fallback && isElementNavigable(fallback)) {
+          fallback.focus({ preventScroll: true });
+        }
+      }
+    }
+  }, [controlMode]);
+
   // Detect Fire TV / Android TV environment on startup or native bridge event
   useEffect(() => {
     const syncTvFlag = () => {
+      syncTvDeviceAttribute();
+      if (controlMode === 'mouse') return;
       if (isTvEnvironment()) {
         enableTvMode();
         const active = document.activeElement as HTMLElement | null;
@@ -386,7 +477,7 @@ export function useTvNavigation({
     syncTvFlag();
     window.addEventListener('marquee:tv-detected', syncTvFlag);
     return () => window.removeEventListener('marquee:tv-detected', syncTvFlag);
-  }, []);
+  }, [controlMode]);
 
   // Track last focused navigable control per route for Back-navigation focus restoration
   useEffect(() => {
@@ -404,9 +495,10 @@ export function useTvNavigation({
     return () => document.removeEventListener('focusin', handleFocusIn, true);
   }, []);
 
-  // Focus saved item (on Back) or primary autofocus landmark when route changes in TV mode
+  // Focus saved item (on Back) or primary autofocus landmark when route changes in Button Mode
   useEffect(() => {
     userInteractedOnRouteRef.current = false;
+    if (controlMode === 'mouse') return;
     if (!tvModeActiveRef.current && !isTvEnvironment()) return;
     enableTvMode();
 
@@ -482,18 +574,19 @@ export function useTvNavigation({
       observer.disconnect();
       timers.forEach((id) => window.clearTimeout(id));
     };
-  }, [routeKey, navDirection]);
+  }, [routeKey, navDirection, controlMode]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey) return;
+      if (isVolumeKey(e)) return;
 
       const activeEl = document.activeElement as HTMLElement | null;
 
-      // Media Play/Pause/Seek remote keys
+      // Media Play/Pause/Seek remote keys work in both Button Mode and Mouse Mode
       const mediaAction = getMediaKeyAction(e);
       if (mediaAction) {
-        enableTvMode();
+        if (controlMode === 'button') enableTvMode();
         if (mediaAction === 'toggle') {
           const cardQuickPlay = activeEl
             ?.closest('article')
@@ -515,9 +608,13 @@ export function useTvNavigation({
             return;
           }
         }
-        window.dispatchEvent(
-          new CustomEvent('marquee:media-action', { detail: mediaAction })
-        );
+        const mediaEv = new CustomEvent('marquee:media-action', {
+          detail: mediaAction,
+          cancelable: true,
+        });
+        if (!window.dispatchEvent(mediaEv)) {
+          e.preventDefault();
+        }
         return;
       }
 
@@ -531,15 +628,20 @@ export function useTvNavigation({
         const exitEvent = new CustomEvent('marquee:before-back', { cancelable: true });
         if (!window.dispatchEvent(exitEvent)) {
           e.preventDefault();
-          enableTvMode();
+          if (controlMode === 'button') enableTvMode();
           return;
         }
         if (isTextInputElement(activeEl)) {
           activeEl.blur();
         }
         e.preventDefault();
-        enableTvMode();
+        if (controlMode === 'button') enableTvMode();
         onBack();
+        return;
+      }
+
+      // In Mouse Mode, TvPointerOverlay / native Android pointer owns D-pad and OK/Enter
+      if (controlMode === 'mouse') {
         return;
       }
 
@@ -552,12 +654,17 @@ export function useTvNavigation({
 
         if (!activeEl || !allElements.includes(activeEl)) {
           e.preventDefault();
-          const initial =
-            allElements.find((el) => el.dataset.tvAutofocus === 'true') ||
-            allElements.find((el) => !el.closest('header')) ||
-            allElements[0];
+          const savedKey = focusHistoryMapRef.current.get(routeKeyRef.current) ?? null;
+          const { element: initial, shouldScroll } = findInitialFocusElement(allElements, savedKey);
           initial.focus({ preventScroll: true });
-          scrollFocusedIntoView(initial);
+          if (shouldScroll) {
+            scrollFocusedIntoView(initial);
+          }
+          return;
+        }
+
+        if (activeEl.getAttribute('aria-disabled') === 'true') {
+          e.preventDefault();
           return;
         }
 
@@ -569,7 +676,7 @@ export function useTvNavigation({
           !isNativeClickOnEnterElement(activeEl)
         ) {
           e.preventDefault();
-          if (isTextInputElement(activeEl)) {
+          if (isTextInputElement(activeEl) || activeEl.tagName === 'IFRAME') {
             activeEl.focus();
           } else {
             activeEl.click();
@@ -602,12 +709,12 @@ export function useTvNavigation({
 
       if (!currentIsNavigable || !activeEl) {
         e.preventDefault();
-        const initial =
-          allElements.find((el) => el.dataset.tvAutofocus === 'true') ||
-          allElements.find((el) => !el.closest('header')) ||
-          allElements[0];
+        const savedKey = focusHistoryMapRef.current.get(routeKeyRef.current) ?? null;
+        const { element: initial, shouldScroll } = findInitialFocusElement(allElements, savedKey);
         initial.focus({ preventScroll: true });
-        scrollFocusedIntoView(initial);
+        if (shouldScroll) {
+          scrollFocusedIntoView(initial);
+        }
         return;
       }
 
@@ -667,5 +774,5 @@ export function useTvNavigation({
       window.removeEventListener('mousemove', handleMouseMove);
       window.removeEventListener('touchstart', handleTouchStart);
     };
-  }, [onBack]);
+  }, [onBack, controlMode]);
 }

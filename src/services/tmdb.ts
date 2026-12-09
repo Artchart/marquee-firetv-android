@@ -124,6 +124,7 @@ interface RawTmdbListItem {
   first_air_date?: string;
   vote_average?: number;
   original_language?: string;
+  origin_country?: string[];
   genre_ids?: number[];
 }
 
@@ -155,6 +156,9 @@ function normalizeSummary(item: RawTmdbListItem, forcedType?: MediaType): MediaS
     releaseYear,
     voteAverage: typeof item.vote_average === 'number' ? item.vote_average : 0,
     originalLanguage: item.original_language?.trim().toLowerCase() || undefined,
+    originCountry: Array.isArray(item.origin_country)
+      ? item.origin_country.map((code) => String(code).trim().toUpperCase()).filter(Boolean)
+      : undefined,
     genreIds: Array.isArray(item.genre_ids) ? item.genre_ids : undefined,
   };
 }
@@ -214,14 +218,45 @@ export function getTodayIsoDate(): string {
   return new Date().toISOString().slice(0, 10);
 }
 
+export function getDaysAgoIsoDate(days: number): string {
+  return new Date(Date.now() - days * 86_400_000).toISOString().slice(0, 10);
+}
+
 export interface DiscoverMediaOptions {
   page?: number;
   genreId?: number | null;
   sortBy?: string;
   originalLanguage?: string | null;
+  originCountry?: string | null;
   dateLte?: string;
   dateGte?: string;
+  airDateLte?: string;
+  airDateGte?: string;
   minVotes?: number;
+}
+
+export function deduplicateMedia(items: MediaSummary[]): MediaSummary[] {
+  const seen = new Set<string>();
+  const unique: MediaSummary[] = [];
+  for (const item of items) {
+    const key = `${item.mediaType}:${item.id}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(item);
+  }
+  return unique;
+}
+
+export function isStrictPakistaniDrama(item: MediaSummary): boolean {
+  if (item.mediaType !== 'tv') return false;
+  if (item.originCountry && item.originCountry.length > 0) {
+    if (!item.originCountry.includes('PK')) return false;
+    if (item.originCountry.includes('IN')) return false;
+  }
+  if (item.originalLanguage && item.originalLanguage !== 'ur') {
+    return false;
+  }
+  return true;
 }
 
 export async function discoverMedia(
@@ -239,17 +274,99 @@ export async function discoverMedia(
   if (options.originalLanguage && options.originalLanguage !== 'all') {
     params.set('with_original_language', options.originalLanguage);
   }
+  if (options.originCountry) {
+    params.set('with_origin_country', options.originCountry);
+  }
   if (options.dateLte) {
     params.set('date_lte', options.dateLte);
   }
   if (options.dateGte) {
     params.set('date_gte', options.dateGte);
   }
+  if (mediaType === 'tv') {
+    if (options.airDateLte) {
+      params.set('air_date_lte', options.airDateLte);
+    }
+    if (options.airDateGte) {
+      params.set('air_date_gte', options.airDateGte);
+    }
+  }
   if (typeof options.minVotes === 'number' && options.minVotes >= 0) {
     params.set('min_votes', String(options.minVotes));
   }
   const raw = await apiGet<RawTmdbPaginatedResponse>(`/api/tmdb/discover/${mediaType}?${params.toString()}`);
-  return normalizePaginated(raw, mediaType);
+  const normalized = normalizePaginated(raw, mediaType);
+  const results =
+    options.originCountry === 'PK'
+      ? deduplicateMedia(normalized.results.filter(isStrictPakistaniDrama))
+      : deduplicateMedia(normalized.results);
+
+  return {
+    ...normalized,
+    results,
+  };
+}
+
+export type PakistaniDramaCategory = 'trending' | 'new' | 'popular';
+
+export async function fetchPakistaniDramas(
+  category: PakistaniDramaCategory,
+  options: { page?: number; genreId?: number | null; sortBy?: string; minVotes?: number } = {}
+): Promise<PaginatedMediaResult> {
+  const page = options.page ?? 1;
+  const today = getTodayIsoDate();
+  const effectiveGenreId = options.genreId ?? 18;
+
+  if (category === 'trending' && !options.sortBy) {
+    const [discoverRes, globalTrendingRes] = await Promise.all([
+      discoverMedia('tv', {
+        page,
+        genreId: effectiveGenreId,
+        originCountry: 'PK',
+        originalLanguage: 'ur',
+        sortBy: 'popularity.desc',
+        dateLte: today,
+        airDateGte: getDaysAgoIsoDate(150),
+        airDateLte: today,
+        minVotes: options.minVotes,
+      }),
+      page === 1 ? fetchTrending('tv', 'week', 1).catch(() => null) : Promise.resolve(null),
+    ]);
+
+    const trendingPkHits = (globalTrendingRes?.results ?? []).filter(
+      (item) =>
+        isStrictPakistaniDrama(item) &&
+        (!effectiveGenreId || !item.genreIds || item.genreIds.includes(effectiveGenreId))
+    );
+
+    const merged = deduplicateMedia([...trendingPkHits, ...discoverRes.results]);
+    return {
+      ...discoverRes,
+      results: merged,
+    };
+  }
+
+  if (category === 'new' && !options.sortBy) {
+    return discoverMedia('tv', {
+      page,
+      genreId: effectiveGenreId,
+      originCountry: 'PK',
+      originalLanguage: 'ur',
+      sortBy: 'first_air_date.desc',
+      dateLte: today,
+      minVotes: options.minVotes,
+    });
+  }
+
+  return discoverMedia('tv', {
+    page,
+    genreId: effectiveGenreId,
+    originCountry: 'PK',
+    originalLanguage: 'ur',
+    sortBy: options.sortBy ?? 'popularity.desc',
+    dateLte: today,
+    minVotes: options.minVotes,
+  });
 }
 
 export async function fetchNewReleases(

@@ -45,7 +45,6 @@ export function ProviderSelector({
                 type="button"
                 role="radio"
                 aria-checked={isSelected}
-                data-tv-autofocus={isSelected ? 'true' : undefined}
                 onClick={() => onSelectProvider(provider.id)}
                 className={`min-h-[40px] px-3.5 py-2 rounded-lg text-xs sm:text-sm font-semibold inline-flex items-center gap-1.5 transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E50914] ${
                   isSelected

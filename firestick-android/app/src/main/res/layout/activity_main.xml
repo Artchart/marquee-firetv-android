@@ -47,6 +47,13 @@
         android:background="#000000"
         android:visibility="gone" />
 
+    <!-- Native Fire TV Mouse Mode Pointer Overlay (above WebView & Fullscreen Video) -->
+    <com.marquee.firetv.TvPointerView
+        android:id="@+id/tvPointerView"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
+
     <!-- Branded Splash Overlay during initial load -->
     <LinearLayout
         android:id="@+id/splashOverlay"

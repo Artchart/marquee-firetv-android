@@ -53,7 +53,7 @@ export function HeroBanner({
   return (
     <section
       aria-label="Featured title"
-      className="relative w-full min-h-[540px] sm:min-h-[580px] lg:min-h-[650px] flex items-end overflow-hidden bg-[#0A0A0D]"
+      className="tv-hero relative w-full min-h-[540px] sm:min-h-[580px] lg:min-h-[650px] flex items-end overflow-hidden bg-[#0A0A0D]"
     >
       {/* Backdrop Photography */}
       {backdropUrl ? (
@@ -80,9 +80,9 @@ export function HeroBanner({
       />
 
       {/* Hero Content */}
-      <div className="relative z-10 w-full max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 pt-24 pb-10 sm:pb-14 lg:pb-16 flex flex-col lg:flex-row lg:items-end justify-between gap-8">
+      <div className="tv-hero-inner relative z-10 w-full max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 pt-24 pb-10 sm:pb-14 lg:pb-16 flex flex-col lg:flex-row lg:items-end justify-between gap-8">
         <div className="max-w-2xl">
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs sm:text-sm font-medium text-zinc-300 tabular-nums mb-3">
+          <div className="tv-hero-meta flex flex-wrap items-center gap-x-2 gap-y-1 text-xs sm:text-sm font-medium text-zinc-300 tabular-nums mb-3">
             <span className="text-[#E50914] font-semibold">Featured</span>
             <span aria-hidden="true">·</span>
             <span>{current.mediaType === 'tv' ? 'TV Series' : 'Movie'}</span>
@@ -106,24 +106,24 @@ export function HeroBanner({
             )}
           </div>
 
-          <h1 className="font-display text-3xl sm:text-5xl lg:text-6xl font-extrabold tracking-tight text-white [text-wrap:balance] leading-[1.06]">
+          <h1 className="tv-hero-title font-display text-3xl sm:text-5xl lg:text-6xl font-extrabold tracking-tight text-white [text-wrap:balance] leading-[1.06]">
             {current.title}
           </h1>
 
           {current.overview && (
-            <p className="mt-4 text-sm sm:text-base text-zinc-300 leading-relaxed line-clamp-3 max-w-xl">
+            <p className="tv-hero-overview mt-4 text-sm sm:text-base text-zinc-300 leading-relaxed line-clamp-3 max-w-xl">
               {current.overview}
             </p>
           )}
 
-          <div data-tv-row="hero-actions" className="mt-6 flex flex-wrap items-center gap-3">
+          <div data-tv-row="hero-actions" className="tv-hero-actions mt-6 flex flex-wrap items-center gap-3">
             <button
               type="button"
               data-tv-autofocus="true"
               data-tv-play-action="true"
               data-tv-focus-key="hero-play"
               onClick={() => onPlay(current)}
-              className="min-h-[44px] px-6 py-2.5 rounded-lg bg-[#E50914] hover:bg-[#F40A17] text-white text-sm font-semibold flex items-center gap-2 transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+              className="tv-hero-btn min-h-[44px] px-6 py-2.5 rounded-lg bg-[#E50914] hover:bg-[#F40A17] text-white text-sm font-semibold flex items-center gap-2 transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
             >
               <Play className="w-4 h-4 fill-current" />
               <span>Play Now</span>
@@ -133,7 +133,7 @@ export function HeroBanner({
               type="button"
               data-tv-focus-key="hero-more-info"
               onClick={() => onDetails(current)}
-              className="min-h-[44px] px-5 py-2.5 rounded-lg bg-white/10 hover:bg-white/18 border border-white/15 text-white text-sm font-semibold flex items-center gap-2 transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+              className="tv-hero-btn min-h-[44px] px-5 py-2.5 rounded-lg bg-white/10 hover:bg-white/18 border border-white/15 text-white text-sm font-semibold flex items-center gap-2 transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
             >
               <Info className="w-4 h-4" />
               <span>More Info</span>
@@ -144,7 +144,7 @@ export function HeroBanner({
               data-tv-focus-key="hero-watchlist"
               onClick={() => onToggleWatchlist(current)}
               aria-label={saved ? `Remove ${current.title} from My List` : `Add ${current.title} to My List`}
-              className="min-h-[44px] px-4 py-2.5 rounded-lg bg-[#141418]/80 hover:bg-[#1E1E24] border border-white/12 text-zinc-100 text-sm font-medium flex items-center gap-2 transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+              className="tv-hero-btn min-h-[44px] px-4 py-2.5 rounded-lg bg-[#141418]/80 hover:bg-[#1E1E24] border border-white/12 text-zinc-100 text-sm font-medium flex items-center gap-2 transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
             >
               {saved ? (
                 <>
@@ -175,7 +175,7 @@ export function HeroBanner({
               data-tv-focus-key="hero-prev"
               onClick={handlePrev}
               aria-label="Previous featured title"
-              className="w-10 h-10 rounded-lg bg-white/10 hover:bg-white/20 border border-white/12 text-white flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+              className="tv-hero-switch-btn w-10 h-10 rounded-lg bg-white/10 hover:bg-white/20 border border-white/12 text-white flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
             >
               <ChevronLeft className="w-5 h-5" />
             </button>
@@ -184,7 +184,7 @@ export function HeroBanner({
               data-tv-focus-key="hero-next"
               onClick={handleNext}
               aria-label="Next featured title"
-              className="w-10 h-10 rounded-lg bg-white/10 hover:bg-white/20 border border-white/12 text-white flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+              className="tv-hero-switch-btn w-10 h-10 rounded-lg bg-white/10 hover:bg-white/20 border border-white/12 text-white flex items-center justify-center transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
             >
               <ChevronRight className="w-5 h-5" />
             </button>

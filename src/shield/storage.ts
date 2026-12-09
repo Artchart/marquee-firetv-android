@@ -121,15 +121,52 @@ function sanitizeStats(raw: unknown): ShieldStats {
   };
 }
 
-function loadInitialSettings(): ShieldSettings {
-  safeRemoveLocalStorage(LEGACY_SHIELD_KEY);
-  const raw = safeReadLocalStorage(SHIELD_SETTINGS_STORAGE_KEY);
-  if (!raw) return createDefaultShieldSettings();
-  try {
-    return sanitizeSettings(JSON.parse(raw));
-  } catch {
-    return createDefaultShieldSettings();
+function parseLegacyBooleanFlag(raw: string | null): boolean | null {
+  if (!raw) return null;
+  const normalized = raw.trim().toLowerCase();
+  if (normalized === 'true' || normalized === '1' || normalized === 'on' || normalized === 'enabled') {
+    return true;
   }
+  if (normalized === 'false' || normalized === '0' || normalized === 'off' || normalized === 'disabled') {
+    return false;
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed === 'boolean') return parsed;
+    if (parsed && typeof parsed === 'object' && typeof (parsed as Record<string, unknown>).enabled === 'boolean') {
+      return (parsed as Record<string, unknown>).enabled as boolean;
+    }
+  } catch {
+    // Ignore invalid legacy JSON
+  }
+  return null;
+}
+
+function loadInitialSettings(): ShieldSettings {
+  const raw = safeReadLocalStorage(SHIELD_SETTINGS_STORAGE_KEY);
+  if (raw) {
+    safeRemoveLocalStorage(LEGACY_SHIELD_KEY);
+    try {
+      return sanitizeSettings(JSON.parse(raw));
+    } catch {
+      return createDefaultShieldSettings();
+    }
+  }
+
+  const legacyRaw = safeReadLocalStorage(LEGACY_SHIELD_KEY);
+  const legacyEnabled = parseLegacyBooleanFlag(legacyRaw);
+  safeRemoveLocalStorage(LEGACY_SHIELD_KEY);
+
+  if (legacyEnabled !== null) {
+    const migrated: ShieldSettings = {
+      ...createDefaultShieldSettings(),
+      enabled: legacyEnabled,
+    };
+    safeWriteLocalStorage(SHIELD_SETTINGS_STORAGE_KEY, JSON.stringify(migrated));
+    return migrated;
+  }
+
+  return createDefaultShieldSettings();
 }
 
 function loadInitialStats(): ShieldStats {
@@ -347,6 +384,38 @@ export function restoreDefaultRuleset(): void {
   };
   safeRemoveLocalStorage(SHIELD_RULESET_STORAGE_KEY);
   emitChange();
+}
+
+export function toggleShieldEnabled(): boolean {
+  const nextEnabled = !storeSnapshot.settings.enabled;
+  updateShieldSettings({ enabled: nextEnabled });
+  return nextEnabled;
+}
+
+export function reloadShieldStoreFromStorage(): ShieldStoreSnapshot {
+  const nextRuleset = loadInitialRuleset();
+  storeSnapshot = {
+    ...storeSnapshot,
+    settings: loadInitialSettings(),
+    stats: loadInitialStats(),
+    ruleset: nextRuleset.ruleset,
+    isCustomRuleset: nextRuleset.isCustom,
+  };
+  emitChange();
+  return storeSnapshot;
+}
+
+if (typeof window !== 'undefined') {
+  window.addEventListener('storage', (event) => {
+    if (
+      event.key === null ||
+      event.key === SHIELD_SETTINGS_STORAGE_KEY ||
+      event.key === SHIELD_STATS_STORAGE_KEY ||
+      event.key === SHIELD_RULESET_STORAGE_KEY
+    ) {
+      reloadShieldStoreFromStorage();
+    }
+  });
 }
 
 export function useMarqueeShield(): ShieldStoreSnapshot {

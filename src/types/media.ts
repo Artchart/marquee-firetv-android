@@ -19,6 +19,7 @@ export interface MediaSummary {
   releaseYear: string;
   voteAverage: number;
   originalLanguage?: string;
+  originCountry?: string[];
   genreIds?: number[];
 }
 
@@ -152,7 +153,10 @@ export type BrowseCategoryId =
   | 'english-movies'
   | 'hindi-movies'
   | 'english-tv'
-  | 'hindi-tv';
+  | 'hindi-tv'
+  | 'pakistani-trending'
+  | 'pakistani-new'
+  | 'pakistani-popular';
 
 export type AppRoute =
   | { view: 'home' }

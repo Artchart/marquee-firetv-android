@@ -11,6 +11,8 @@
     <string name="menu_home">Home</string>
     <string name="menu_search">Search</string>
     <string name="menu_reload">Reload Page</string>
+    <string name="menu_switch_to_mouse">Switch to Mouse Mode</string>
+    <string name="menu_switch_to_button">Switch to Button Mode</string>
     <string name="menu_check_updates">Check for Updates</string>
     <string name="menu_clear_cache">Clear Cache &amp; Reload</string>
     <string name="menu_exit">Exit App</string>

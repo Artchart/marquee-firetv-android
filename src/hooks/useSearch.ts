@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ApiError, searchMulti } from '../services/tmdb';
 import type { MediaSummary } from '../types/media';
 
@@ -7,6 +7,7 @@ interface UseSearchState {
   loading: boolean;
   loadingMore: boolean;
   error: string | null;
+  loadMoreError: string | null;
   errorCode: string | null;
   page: number;
   totalPages: number;
@@ -20,6 +21,7 @@ export function useSearch(query: string, debounceMs = 350) {
     loading: false,
     loadingMore: false,
     error: null,
+    loadMoreError: null,
     errorCode: null,
     page: 1,
     totalPages: 0,
@@ -27,14 +29,20 @@ export function useSearch(query: string, debounceMs = 350) {
     hasSearched: false,
   });
 
+  const loadingMoreRef = useRef(false);
+  const activeQueryRef = useRef(query.trim());
+  activeQueryRef.current = query.trim();
+
   useEffect(() => {
     const trimmed = query.trim();
+    loadingMoreRef.current = false;
     if (!trimmed) {
       setState({
         results: [],
         loading: false,
         loadingMore: false,
         error: null,
+        loadMoreError: null,
         errorCode: null,
         page: 1,
         totalPages: 0,
@@ -49,6 +57,7 @@ export function useSearch(query: string, debounceMs = 350) {
       ...prev,
       loading: true,
       error: null,
+      loadMoreError: null,
       errorCode: null,
     }));
 
@@ -61,6 +70,7 @@ export function useSearch(query: string, debounceMs = 350) {
           loading: false,
           loadingMore: false,
           error: null,
+          loadMoreError: null,
           errorCode: null,
           page: data.page,
           totalPages: data.totalPages,
@@ -76,6 +86,7 @@ export function useSearch(query: string, debounceMs = 350) {
           loading: false,
           loadingMore: false,
           error: message,
+          loadMoreError: null,
           errorCode: code,
           hasSearched: true,
         }));
@@ -90,12 +101,16 @@ export function useSearch(query: string, debounceMs = 350) {
 
   const loadMore = async () => {
     const trimmed = query.trim();
-    if (!trimmed || state.loadingMore || state.page >= state.totalPages) return;
+    if (!trimmed || loadingMoreRef.current || state.loadingMore || state.page >= state.totalPages) {
+      return;
+    }
 
+    loadingMoreRef.current = true;
     const nextPage = state.page + 1;
-    setState((prev) => ({ ...prev, loadingMore: true, error: null }));
+    setState((prev) => ({ ...prev, loadingMore: true, loadMoreError: null }));
     try {
       const data = await searchMulti(trimmed, nextPage);
+      if (trimmed !== activeQueryRef.current) return;
       setState((prev) => {
         const seen = new Set(prev.results.map((item) => `${item.mediaType}-${item.id}`));
         const appended = data.results.filter((item) => !seen.has(`${item.mediaType}-${item.id}`));
@@ -103,14 +118,18 @@ export function useSearch(query: string, debounceMs = 350) {
           ...prev,
           results: [...prev.results, ...appended],
           loadingMore: false,
+          loadMoreError: null,
           page: data.page,
           totalPages: data.totalPages,
           totalResults: data.totalResults,
         };
       });
     } catch (err) {
+      if (trimmed !== activeQueryRef.current) return;
       const message = err instanceof Error ? err.message : 'Unable to load more results.';
-      setState((prev) => ({ ...prev, loadingMore: false, error: message }));
+      setState((prev) => ({ ...prev, loadingMore: false, loadMoreError: message }));
+    } finally {
+      loadingMoreRef.current = false;
     }
   };
 

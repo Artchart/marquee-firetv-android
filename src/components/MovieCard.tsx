@@ -49,13 +49,15 @@ export function MovieCard({
 
   return (
     <article
-      className={`group relative flex flex-col ${
-        fluid ? 'w-full' : 'w-[144px] sm:w-[168px] md:w-[188px] lg:w-[202px] shrink-0 snap-start'
+      className={`tv-poster-card group relative flex flex-col ${
+        fluid
+          ? 'tv-poster-card--fluid w-full'
+          : 'w-[144px] sm:w-[168px] md:w-[188px] lg:w-[202px] shrink-0 snap-start'
       }`}
     >
       <div
         data-tv-card="true"
-        className="relative aspect-[2/3] w-full rounded-xl overflow-hidden bg-[#141418] border border-white/8 transition-transform duration-200 ease-out group-hover:scale-[1.03] group-focus-within:scale-[1.04]"
+        className="tv-poster-card-frame relative aspect-[2/3] w-full rounded-xl overflow-hidden bg-[#141418] border border-white/8 transition-transform duration-200 ease-out group-hover:scale-[1.03] group-focus-within:scale-[1.04]"
       >
         <button
           type="button"
@@ -94,7 +96,7 @@ export function MovieCard({
 
         {/* Quick Desktop Hover Actions + Remote Play/Pause Target */}
         {(onPlay || onToggleWatchlist) && (
-          <div className="hidden md:flex items-center gap-2 absolute bottom-3 left-3 right-3 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-200 z-10">
+          <div className="tv-card-quick-actions hidden md:flex items-center gap-2 absolute bottom-3 left-3 right-3 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 transition-opacity duration-200 z-10">
             {onPlay && (
               <button
                 type="button"
@@ -106,7 +108,7 @@ export function MovieCard({
                   onPlay();
                 }}
                 aria-label={`Play ${title}`}
-                className="flex-1 h-9 px-3 rounded-lg bg-[#E50914] hover:bg-[#F40A17] text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                className="tv-card-quick-play flex-1 h-9 px-3 rounded-lg bg-[#E50914] hover:bg-[#F40A17] text-white text-xs font-semibold flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
               >
                 <Play className="w-3.5 h-3.5 fill-current" />
                 <span>Play</span>
@@ -122,7 +124,7 @@ export function MovieCard({
                   onToggleWatchlist();
                 }}
                 aria-label={inWatchlist ? `Remove ${title} from My List` : `Add ${title} to My List`}
-                className="w-9 h-9 rounded-lg bg-[#141418]/90 hover:bg-[#1F1F26] border border-white/15 text-white flex items-center justify-center transition-colors cursor-pointer shrink-0"
+                className="tv-card-quick-bookmark w-9 h-9 rounded-lg bg-[#141418]/90 hover:bg-[#1F1F26] border border-white/15 text-white flex items-center justify-center transition-colors cursor-pointer shrink-0"
               >
                 {inWatchlist ? <Check className="w-4 h-4 text-[#E50914]" /> : <Bookmark className="w-4 h-4" />}
               </button>
@@ -147,12 +149,12 @@ export function MovieCard({
         tabIndex={-1}
         data-tv-skip="true"
         onClick={onSelect}
-        className="mt-2.5 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E50914] rounded-sm"
+        className="tv-card-meta mt-2.5 text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E50914] rounded-sm"
       >
-        <h3 className="text-sm font-semibold text-zinc-100 group-hover:text-white transition-colors truncate">
+        <h3 className="tv-card-title text-sm font-semibold text-zinc-100 group-hover:text-white transition-colors truncate">
           {title}
         </h3>
-        <div className="mt-0.5 flex items-center gap-1.5 text-xs text-zinc-400 tabular-nums truncate">
+        <div className="tv-card-subline mt-0.5 flex items-center gap-1.5 text-xs text-zinc-400 tabular-nums truncate">
           {subtitleOverride ? (
             <span className="truncate">{subtitleOverride}</span>
           ) : (
@@ -170,7 +172,7 @@ export function MovieCard({
           )}
         </div>
         {secondaryMeta && (
-          <p className="mt-0.5 text-[11px] text-zinc-500 truncate">{secondaryMeta}</p>
+          <p className="tv-card-secondary mt-0.5 text-[11px] text-zinc-500 truncate">{secondaryMeta}</p>
         )}
       </button>
     </article>

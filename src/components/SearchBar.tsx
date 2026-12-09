@@ -1,6 +1,7 @@
 import { Loader2, Search as SearchIcon, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { formatLanguageName } from '../constants/languages';
+import { useLoadMoreFocus } from '../hooks/useLoadMoreFocus';
 import { useSearch } from '../hooks/useSearch';
 import { fetchGenres } from '../services/tmdb';
 import type { Genre, MediaSummary, MediaType } from '../types/media';
@@ -39,12 +40,23 @@ export function SearchBar({
     loading,
     loadingMore,
     error,
+    loadMoreError,
     errorCode,
     totalResults,
     hasSearched,
     loadMore,
     canLoadMore,
   } = useSearch(query, 350);
+
+  const gridRef = useRef<HTMLDivElement>(null);
+  const loadMoreBtnRef = useRef<HTMLButtonElement>(null);
+  const { captureLoadMoreFocus } = useLoadMoreFocus({
+    gridRef,
+    loadMoreRef: loadMoreBtnRef,
+    hasMore: canLoadMore,
+    loadingMore,
+    itemCount: results.length,
+  });
 
   useEffect(() => {
     inputRef.current?.focus();
@@ -298,7 +310,10 @@ export function SearchBar({
               </p>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4 sm:gap-5">
+            <div
+              ref={gridRef}
+              className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4 sm:gap-5"
+            >
               {filteredResults.map((item) => (
                 <MovieCard
                   key={`${item.mediaType}-${item.id}`}
@@ -319,15 +334,35 @@ export function SearchBar({
             </div>
 
             {canLoadMore && (
-              <div className="mt-10 flex justify-center">
+              <div className="mt-10 flex flex-col items-center gap-3 [overflow-anchor:none]">
+                {loadMoreError && (
+                  <p role="alert" className="text-xs sm:text-sm text-red-400 text-center">
+                    {loadMoreError}
+                  </p>
+                )}
                 <button
+                  ref={loadMoreBtnRef}
                   type="button"
-                  onClick={loadMore}
-                  disabled={loadingMore}
-                  className="min-h-[44px] px-6 py-2.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/12 text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
+                  data-tv-focus-key="search-load-more"
+                  aria-disabled={loadingMore}
+                  aria-busy={loadingMore}
+                  onClick={() => {
+                    if (loadingMore) return;
+                    captureLoadMoreFocus();
+                    void loadMore();
+                  }}
+                  className={`min-h-[44px] px-6 py-2.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/12 text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E50914] ${
+                    loadingMore ? 'opacity-50 cursor-wait' : 'cursor-pointer'
+                  }`}
                 >
                   {loadingMore && <Loader2 className="w-4 h-4 animate-spin" />}
-                  <span>{loadingMore ? 'Loading more...' : 'Load More Results'}</span>
+                  <span>
+                    {loadingMore
+                      ? 'Loading more...'
+                      : loadMoreError
+                        ? 'Retry Load More Results'
+                        : 'Load More Results'}
+                  </span>
                 </button>
               </div>
             )}

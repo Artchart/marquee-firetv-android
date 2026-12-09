@@ -1,14 +1,17 @@
 import { Loader2 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useLoadMoreFocus } from '../hooks/useLoadMoreFocus';
 import {
   ApiError,
   discoverMedia,
   fetchGenres,
   fetchMoviesCategory,
   fetchNewReleases,
+  fetchPakistaniDramas,
   fetchTrending,
   fetchTvCategory,
   getTodayIsoDate,
+  type PakistaniDramaCategory,
 } from '../services/tmdb';
 import type {
   AppRoute,
@@ -31,7 +34,6 @@ import { MovieCard } from './MovieCard';
 
 interface HomePageProps {
   continueWatchingItems: WatchProgressItem[];
-  recentlyWatchedItems: WatchProgressItem[];
   onNavigate: (route: AppRoute) => void;
   onSelectMedia: (item: MediaSummary) => void;
   onPlayMedia: (item: MediaSummary) => void;
@@ -44,6 +46,7 @@ type LanguageFilter = 'all' | 'en' | 'hi';
 
 interface PersistedDiscoveryState {
   languageSectionFilter: LanguageFilter;
+  pakistaniDramaTab: PakistaniDramaCategory;
   genreMediaType: MediaType;
   movieGenreId: number | null;
   tvGenreId: number | null;
@@ -55,6 +58,7 @@ const DISCOVERY_STATE_KEY = 'marquee_home_discovery_v1';
 function readPersistedDiscoveryState(): PersistedDiscoveryState {
   const defaults: PersistedDiscoveryState = {
     languageSectionFilter: 'all',
+    pakistaniDramaTab: 'trending',
     genreMediaType: 'movie',
     movieGenreId: null,
     tvGenreId: null,
@@ -69,6 +73,10 @@ function readPersistedDiscoveryState(): PersistedDiscoveryState {
         parsed.languageSectionFilter === 'en' || parsed.languageSectionFilter === 'hi'
           ? parsed.languageSectionFilter
           : 'all',
+      pakistaniDramaTab:
+        parsed.pakistaniDramaTab === 'new' || parsed.pakistaniDramaTab === 'popular'
+          ? parsed.pakistaniDramaTab
+          : 'trending',
       genreMediaType: parsed.genreMediaType === 'tv' ? 'tv' : 'movie',
       movieGenreId:
         typeof parsed.movieGenreId === 'number' && Number.isSafeInteger(parsed.movieGenreId)
@@ -104,6 +112,9 @@ interface HomeData {
   trendingTv: MediaSummary[];
   newTv: MediaSummary[];
   popularTv: MediaSummary[];
+  pakistaniTrending: MediaSummary[];
+  pakistaniNew: MediaSummary[];
+  pakistaniPopular: MediaSummary[];
   englishMovies: MediaSummary[];
   hindiMovies: MediaSummary[];
   englishTv: MediaSummary[];
@@ -114,7 +125,6 @@ interface HomeData {
 
 export function HomePage({
   continueWatchingItems,
-  recentlyWatchedItems,
   onNavigate,
   onSelectMedia,
   onPlayMedia,
@@ -137,6 +147,19 @@ export function HomePage({
   const [genreLoading, setGenreLoading] = useState(false);
   const [genreLoadingMore, setGenreLoadingMore] = useState(false);
   const [genreError, setGenreError] = useState<string | null>(null);
+  const [genreLoadMoreError, setGenreLoadMoreError] = useState<string | null>(null);
+
+  const genreLoadingMoreRef = useRef(false);
+  const genreGridRef = useRef<HTMLDivElement>(null);
+  const genreLoadMoreBtnRef = useRef<HTMLButtonElement>(null);
+
+  const { captureLoadMoreFocus: captureGenreLoadMoreFocus } = useLoadMoreFocus({
+    gridRef: genreGridRef,
+    loadMoreRef: genreLoadMoreBtnRef,
+    hasMore: genrePage < genreTotalPages,
+    loadingMore: genreLoadingMore,
+    itemCount: genreItems.length,
+  });
 
   const updateDiscoveryState = (
     updater: (prev: PersistedDiscoveryState) => PersistedDiscoveryState
@@ -162,6 +185,9 @@ export function HomePage({
         trendingTvRes,
         newTvRes,
         popularTvRes,
+        pakistaniTrendingRes,
+        pakistaniNewRes,
+        pakistaniPopularRes,
         englishMoviesRes,
         hindiMoviesRes,
         englishTvRes,
@@ -176,6 +202,9 @@ export function HomePage({
         fetchTrending('tv', 'day', 1),
         fetchNewReleases('tv', { page: 1 }),
         fetchTvCategory('popular', 1),
+        fetchPakistaniDramas('trending', { page: 1 }),
+        fetchPakistaniDramas('new', { page: 1 }),
+        fetchPakistaniDramas('popular', { page: 1 }),
         discoverMedia('movie', {
           originalLanguage: 'en',
           sortBy: 'popularity.desc',
@@ -214,6 +243,9 @@ export function HomePage({
         trendingTv: trendingTvRes.results,
         newTv: newTvRes.results,
         popularTv: popularTvRes.results,
+        pakistaniTrending: pakistaniTrendingRes.results,
+        pakistaniNew: pakistaniNewRes.results,
+        pakistaniPopular: pakistaniPopularRes.results,
         englishMovies: englishMoviesRes.results,
         hindiMovies: hindiMoviesRes.results,
         englishTv: englishTvRes.results,
@@ -258,10 +290,16 @@ export function HomePage({
   const loadGenreResults = async (targetPage: number, append: boolean) => {
     if (!activeGenreId) return;
     if (append) {
+      if (genreLoadingMoreRef.current) return;
+      genreLoadingMoreRef.current = true;
       setGenreLoadingMore(true);
+      setGenreLoadMoreError(null);
     } else {
+      genreLoadingMoreRef.current = false;
       setGenreLoading(true);
+      setGenreLoadingMore(false);
       setGenreError(null);
+      setGenreLoadMoreError(null);
     }
 
     try {
@@ -279,8 +317,16 @@ export function HomePage({
         return [...prev, ...res.results.filter((m) => !seen.has(m.id))];
       });
     } catch (err) {
-      setGenreError(err instanceof Error ? err.message : 'Unable to load genre titles.');
+      const message = err instanceof Error ? err.message : 'Unable to load genre titles.';
+      if (append) {
+        setGenreLoadMoreError(message);
+      } else {
+        setGenreError(message);
+      }
     } finally {
+      if (append) {
+        genreLoadingMoreRef.current = false;
+      }
       setGenreLoading(false);
       setGenreLoadingMore(false);
     }
@@ -302,18 +348,18 @@ export function HomePage({
 
   if (loading) {
     return (
-      <div>
+      <div className="tv-home-skeleton">
         <HeroSkeleton />
-        <RowSkeleton />
-        <RowSkeleton />
-        <RowSkeleton />
+        <RowSkeleton count={10} />
+        <RowSkeleton count={10} />
+        <RowSkeleton count={10} />
       </div>
     );
   }
 
   if (error || !data) {
     return (
-      <div className="pt-20">
+      <div className="tv-home-page pt-20">
         {errorCode === 'TMDB_KEY_MISSING' || errorCode === 'TMDB_KEY_INVALID' ? (
           <TmdbSetupNotice onRetry={loadHome} />
         ) : (
@@ -359,14 +405,22 @@ export function HomePage({
     title: string,
     items: MediaSummary[],
     categoryRoute: AppRoute,
-    subtitle?: string
+    subtitle?: string,
+    options?: {
+      eyebrow?: string;
+      accentTone?: 'default' | 'emerald' | 'amber';
+      className?: string;
+    }
   ) => {
     if (items.length === 0) return null;
     return (
       <ContentRow
         title={title}
+        eyebrow={options?.eyebrow}
         subtitle={subtitle}
         actionLabel="View All"
+        accentTone={options?.accentTone}
+        className={options?.className}
         onAction={() => onNavigate(categoryRoute)}
       >
         {items.map((item) => (
@@ -390,9 +444,36 @@ export function HomePage({
   };
 
   const langFilter = discoveryState.languageSectionFilter;
+  const pakistaniTab = discoveryState.pakistaniDramaTab;
+
+  const pakistaniTabMeta: Record<
+    PakistaniDramaCategory,
+    { label: string; subtitle: string; items: MediaSummary[]; route: AppRoute }
+  > = {
+    trending: {
+      label: 'Trending Pakistani Dramas',
+      subtitle: 'Currently active and trending Urdu dramas from Pakistan',
+      items: data.pakistaniTrending,
+      route: { view: 'browse', category: 'pakistani-trending' },
+    },
+    new: {
+      label: 'New Pakistani Dramas',
+      subtitle: 'Recently premiered Urdu dramas from Pakistan, newest first',
+      items: data.pakistaniNew,
+      route: { view: 'browse', category: 'pakistani-new' },
+    },
+    popular: {
+      label: 'Popular Pakistani Dramas',
+      subtitle: 'Popular Urdu drama series from Pakistan, including timeless classics',
+      items: data.pakistaniPopular,
+      route: { view: 'browse', category: 'pakistani-popular' },
+    },
+  };
+
+  const activePakistaniMeta = pakistaniTabMeta[pakistaniTab];
 
   return (
-    <div className="pb-12">
+    <div className="tv-home-page pb-12">
       {/* A. Featured / Hero Section */}
       <HeroBanner
         items={data.featured}
@@ -403,7 +484,7 @@ export function HomePage({
         onToggleWatchlist={onToggleWatchlist}
       />
 
-      <div className="-mt-6 relative z-20 space-y-2">
+      <div className="tv-home-rows -mt-6 relative z-20 space-y-2">
         {/* Personalized Playback Resume Rows */}
         {continueWatchingItems.length > 0 && (
           <ContentRow
@@ -438,34 +519,6 @@ export function HomePage({
                 />
               );
             })}
-          </ContentRow>
-        )}
-
-        {recentlyWatchedItems.length > 0 && (
-          <ContentRow
-            title="Recently Watched"
-            actionLabel="View All"
-            onAction={() => onNavigate({ view: 'continue-watching' })}
-          >
-            {recentlyWatchedItems.slice(0, 12).map((item) => (
-              <MovieCard
-                key={`rw-${item.type}-${item.tmdbId}`}
-                id={item.tmdbId}
-                mediaType={item.type}
-                title={item.title}
-                posterPath={item.posterPath}
-                releaseYear={item.releaseYear}
-                progressPercentage={item.progressPercentage}
-                onSelect={() =>
-                  onNavigate(
-                    item.type === 'tv'
-                      ? { view: 'tv-details', id: item.tmdbId }
-                      : { view: 'movie-details', id: item.tmdbId }
-                  )
-                }
-                onPlay={() => onResumeProgressItem(item)}
-              />
-            ))}
           </ContentRow>
         )}
 
@@ -519,14 +572,95 @@ export function HomePage({
           { view: 'browse', category: 'popular-tv' }
         )}
 
+        {/* H. Pakistani Dramas (Dedicated Category Separate from Hindi) */}
+        <ContentRow
+          eyebrow="Pakistan · Urdu Series"
+          title="Pakistani Dramas"
+          subtitle={activePakistaniMeta.subtitle}
+          actionLabel="View All"
+          actionAriaLabel={`View all ${activePakistaniMeta.label}`}
+          accentTone="emerald"
+          className="tv-pakistani-section bg-gradient-to-b from-emerald-950/28 via-emerald-950/10 to-transparent border-y border-emerald-500/15"
+          onAction={() => onNavigate(activePakistaniMeta.route)}
+          headerControls={
+            <div
+              data-tv-row="home-pakistani-tabs"
+              className="tv-tab-group flex items-center gap-1 p-1 rounded-xl bg-[#0B1310] border border-emerald-500/20"
+            >
+              {(
+                [
+                  { id: 'trending', label: 'Trending', ariaLabel: 'Trending Pakistani Dramas' },
+                  { id: 'new', label: 'New', ariaLabel: 'New Pakistani Dramas' },
+                  { id: 'popular', label: 'Popular', ariaLabel: 'Popular Pakistani Dramas' },
+                ] as const
+              ).map((tab) => {
+                const active = pakistaniTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    aria-label={tab.ariaLabel}
+                    aria-pressed={active}
+                    data-tv-focus-key={`pk-tab-${tab.id}`}
+                    onClick={() =>
+                      updateDiscoveryState((prev) => ({
+                        ...prev,
+                        pakistaniDramaTab: tab.id,
+                      }))
+                    }
+                    className={`tv-tab-btn min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 ${
+                      active ? 'bg-emerald-600 text-white' : 'text-zinc-300 hover:text-white'
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+          }
+        >
+          {activePakistaniMeta.items.length > 0 ? (
+            activePakistaniMeta.items.map((item) => (
+              <MovieCard
+                key={`pk-${pakistaniTab}-${item.id}`}
+                id={item.id}
+                mediaType="tv"
+                title={item.title}
+                posterPath={item.posterPath}
+                releaseYear={item.releaseYear}
+                voteAverage={item.voteAverage}
+                focusKey={`pk-${pakistaniTab}-tv-${item.id}`}
+                inWatchlist={isInWatchlist(item.id, 'tv')}
+                onSelect={() => onSelectMedia(item)}
+                onPlay={() => onPlayMedia(item)}
+                onToggleWatchlist={() => onToggleWatchlist(item)}
+              />
+            ))
+          ) : (
+            <div className="w-full py-6">
+              <EmptyState
+                title={`No ${activePakistaniMeta.label.toLowerCase()} available`}
+                description="Try switching to another Pakistani Drama category or view all dramas."
+                actionLabel="Browse Popular Pakistani Dramas"
+                onAction={() =>
+                  updateDiscoveryState((prev) => ({
+                    ...prev,
+                    pakistaniDramaTab: 'popular',
+                  }))
+                }
+              />
+            </div>
+          )}
+        </ContentRow>
+
         {/* 4. Language Categories */}
-        <section className="pt-6 pb-2">
-          <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 mb-2 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
+        <section className="tv-home-section-wrap pt-6 pb-2">
+          <div className="tv-home-section-inner max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 mb-2 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
             <div>
-              <h2 className="font-display text-xl sm:text-2xl font-extrabold tracking-tight text-white">
+              <h2 className="tv-section-title font-display text-xl sm:text-2xl font-extrabold tracking-tight text-white">
                 Browse by Language
               </h2>
-              <p className="mt-1 text-xs sm:text-sm text-zinc-400">
+              <p className="tv-section-subtitle mt-1 text-xs sm:text-sm text-zinc-400">
                 Filtered by TMDB original spoken-language metadata. Dubbed audio depends on the
                 active playback provider.
               </p>
@@ -534,7 +668,7 @@ export function HomePage({
 
             <div
               data-tv-row="home-language-filter"
-              className="flex items-center gap-1 p-1 rounded-xl bg-[#121217] border border-white/10 self-start sm:self-auto"
+              className="tv-tab-group flex items-center gap-1 p-1 rounded-xl bg-[#121217] border border-white/10 self-start sm:self-auto"
             >
               {(
                 [
@@ -554,7 +688,7 @@ export function HomePage({
                         languageSectionFilter: tab.id,
                       }))
                     }
-                    className={`min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                    className={`tv-tab-btn min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                       active ? 'bg-[#E50914] text-white' : 'text-zinc-400 hover:text-white'
                     }`}
                   >
@@ -574,15 +708,6 @@ export function HomePage({
               'Original English-language films'
             )}
 
-          {(langFilter === 'all' || langFilter === 'hi') &&
-            renderMediaRow(
-              'lang-hi-movies',
-              'Hindi-Language Movies',
-              data.hindiMovies,
-              { view: 'browse', category: 'hindi-movies' },
-              'Original Hindi-language films · provider audio varies by stream'
-            )}
-
           {(langFilter === 'all' || langFilter === 'en') &&
             renderMediaRow(
               'lang-en-tv',
@@ -592,26 +717,47 @@ export function HomePage({
               'Original English-language series'
             )}
 
-          {(langFilter === 'all' || langFilter === 'hi') &&
-            renderMediaRow(
-              'lang-hi-tv',
-              'Hindi-Language TV Series',
-              data.hindiTv,
-              { view: 'browse', category: 'hindi-tv' },
-              'Original Hindi-language series · provider audio varies by stream'
-            )}
+          {(langFilter === 'all' || langFilter === 'hi') && (
+            <div className="tv-indian-band bg-gradient-to-b from-amber-950/26 via-amber-950/10 to-transparent border-y border-amber-500/15 mt-1">
+              {renderMediaRow(
+                'lang-hi-movies',
+                'Hindi-Language Movies',
+                data.hindiMovies,
+                { view: 'browse', category: 'hindi-movies' },
+                'Original Hindi-language films · provider audio varies by stream',
+                {
+                  eyebrow: 'India · Hindi Cinema',
+                  accentTone: 'amber',
+                  className: 'tv-indian-row',
+                }
+              )}
+
+              {renderMediaRow(
+                'lang-hi-tv',
+                'Hindi-Language TV Series',
+                data.hindiTv,
+                { view: 'browse', category: 'hindi-tv' },
+                'Original Hindi-language series · provider audio varies by stream',
+                {
+                  eyebrow: 'India · Hindi Drama & Series',
+                  accentTone: 'amber',
+                  className: 'tv-indian-row',
+                }
+              )}
+            </div>
+          )}
         </section>
 
         {/* 5. Browse by Genre */}
         {activeGenres.length > 0 && (
-          <section className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 pt-8 pb-6">
-            <div className="flex flex-col lg:flex-row lg:items-end justify-between gap-4 mb-5">
+          <section className="tv-genre-section max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 pt-8 pb-6">
+            <div className="tv-genre-header flex flex-col lg:flex-row lg:items-end justify-between gap-4 mb-5">
               <div>
-                <h2 className="font-display text-xl sm:text-2xl font-extrabold tracking-tight text-white">
+                <h2 className="tv-section-title font-display text-xl sm:text-2xl font-extrabold tracking-tight text-white">
                   Browse by Genre
                   {activeGenreName ? ` · ${activeGenreName}` : ''}
                 </h2>
-                <p className="mt-1 text-xs sm:text-sm text-zinc-400">
+                <p className="tv-section-subtitle mt-1 text-xs sm:text-sm text-zinc-400">
                   Switch between Movies and TV Series using official TMDB genre categories.
                 </p>
               </div>
@@ -619,7 +765,7 @@ export function HomePage({
               <div className="flex flex-wrap items-center gap-3">
                 <div
                   data-tv-row="home-genre-media"
-                  className="flex items-center gap-1 p-1 rounded-xl bg-[#121217] border border-white/10"
+                  className="tv-tab-group flex items-center gap-1 p-1 rounded-xl bg-[#121217] border border-white/10"
                 >
                   {(
                     [
@@ -638,7 +784,7 @@ export function HomePage({
                             genreMediaType: tab.id,
                           }))
                         }
-                        className={`min-h-[38px] px-4 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        className={`tv-tab-btn min-h-[38px] px-4 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                           active ? 'bg-[#E50914] text-white' : 'text-zinc-400 hover:text-white'
                         }`}
                       >
@@ -650,7 +796,7 @@ export function HomePage({
 
                 <div
                   data-tv-row="home-genre-lang"
-                  className="flex items-center gap-1 p-1 rounded-xl bg-[#121217] border border-white/10"
+                  className="tv-tab-group flex items-center gap-1 p-1 rounded-xl bg-[#121217] border border-white/10"
                 >
                   {(
                     [
@@ -670,7 +816,7 @@ export function HomePage({
                             genreLanguage: lang.id,
                           }))
                         }
-                        className={`min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        className={`tv-tab-btn min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                           active
                             ? 'bg-white text-black font-semibold'
                             : 'text-zinc-300 hover:text-white'
@@ -686,7 +832,7 @@ export function HomePage({
 
             <div
               data-tv-row="home-genre-list"
-              className="flex items-center gap-2 overflow-x-auto no-scrollbar py-2.5 px-2 -mx-2 mb-4"
+              className="tv-genre-list flex items-center gap-2 overflow-x-auto no-scrollbar py-2.5 px-2 -mx-2 mb-4"
             >
               {activeGenres.map((genre) => {
                 const active = genre.id === activeGenreId;
@@ -702,7 +848,7 @@ export function HomePage({
                         tvGenreId: prev.genreMediaType === 'tv' ? genre.id : prev.tvGenreId,
                       }))
                     }
-                    className={`min-h-[40px] px-4 py-2 rounded-lg text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E50914] ${
+                    className={`tv-genre-chip min-h-[40px] px-4 py-2 rounded-lg text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E50914] ${
                       active
                         ? 'bg-white text-black font-semibold'
                         : 'bg-[#121217] hover:bg-[#1B1B23] text-zinc-300 border border-white/10'
@@ -740,7 +886,10 @@ export function HomePage({
 
             {!genreLoading && !genreError && genreItems.length > 0 && (
               <>
-                <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4 sm:gap-5">
+                <div
+                  ref={genreGridRef}
+                  className="tv-genre-grid grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4 sm:gap-5"
+                >
                   {genreItems.map((item) => (
                     <MovieCard
                       key={`genre-${item.mediaType}-${item.id}`}
@@ -761,15 +910,35 @@ export function HomePage({
                 </div>
 
                 {genrePage < genreTotalPages && (
-                  <div className="mt-8 flex justify-center">
+                  <div className="tv-load-more-wrap mt-8 flex flex-col items-center gap-3 [overflow-anchor:none]">
+                    {genreLoadMoreError && (
+                      <p role="alert" className="text-xs sm:text-sm text-red-400 text-center">
+                        {genreLoadMoreError}
+                      </p>
+                    )}
                     <button
+                      ref={genreLoadMoreBtnRef}
                       type="button"
-                      onClick={() => loadGenreResults(genrePage + 1, true)}
-                      disabled={genreLoadingMore}
-                      className="min-h-[44px] px-6 py-2.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/12 text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
+                      data-tv-focus-key="home-genre-load-more"
+                      aria-disabled={genreLoadingMore}
+                      aria-busy={genreLoadingMore}
+                      onClick={() => {
+                        if (genreLoadingMoreRef.current || genreLoadingMore) return;
+                        captureGenreLoadMoreFocus();
+                        void loadGenreResults(genrePage + 1, true);
+                      }}
+                      className={`tv-load-more-btn min-h-[44px] px-6 py-2.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/12 text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E50914] ${
+                        genreLoadingMore ? 'opacity-50 cursor-wait' : 'cursor-pointer'
+                      }`}
                     >
                       {genreLoadingMore && <Loader2 className="w-4 h-4 animate-spin" />}
-                      <span>{genreLoadingMore ? 'Loading more...' : 'Load More'}</span>
+                      <span>
+                        {genreLoadingMore
+                          ? 'Loading more...'
+                          : genreLoadMoreError
+                            ? 'Retry Load More'
+                            : 'Load More'}
+                      </span>
                     </button>
                   </div>
                 )}

@@ -4,8 +4,8 @@ import type { AppRoute } from '../types/media';
 
 export function HeroSkeleton() {
   return (
-    <div className="w-full min-h-[540px] sm:min-h-[580px] lg:min-h-[650px] bg-[#101014] animate-pulse flex items-end">
-      <div className="max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-10 pb-14">
+    <div className="tv-hero-skeleton w-full min-h-[540px] sm:min-h-[580px] lg:min-h-[650px] bg-[#101014] animate-pulse flex items-end">
+      <div className="tv-hero-skeleton-inner max-w-[1440px] w-full mx-auto px-4 sm:px-6 lg:px-10 pb-14">
         <div className="h-4 w-40 bg-white/10 rounded mb-4" />
         <div className="h-12 w-3/4 max-w-xl bg-white/10 rounded mb-4" />
         <div className="h-4 w-full max-w-lg bg-white/10 rounded mb-2" />
@@ -21,11 +21,11 @@ export function HeroSkeleton() {
 
 export function RowSkeleton({ count = 7 }: { count?: number }) {
   return (
-    <div className="py-5 max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10">
+    <div className="tv-row-skeleton py-5 max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10">
       <div className="h-6 w-48 bg-white/10 rounded mb-4 animate-pulse" />
-      <div className="flex gap-4 overflow-hidden">
+      <div className="tv-row-skeleton-track flex gap-4 overflow-hidden">
         {Array.from({ length: count }).map((_, idx) => (
-          <div key={idx} className="w-[144px] sm:w-[168px] md:w-[188px] lg:w-[202px] shrink-0 animate-pulse">
+          <div key={idx} className="tv-row-skeleton-card w-[144px] sm:w-[168px] md:w-[188px] lg:w-[202px] shrink-0 animate-pulse">
             <div className="aspect-[2/3] w-full rounded-xl bg-[#16161C]" />
             <div className="h-4 w-3/4 bg-white/10 rounded mt-2.5" />
             <div className="h-3 w-1/2 bg-white/8 rounded mt-1.5" />
@@ -38,7 +38,7 @@ export function RowSkeleton({ count = 7 }: { count?: number }) {
 
 export function GridSkeleton({ count = 12 }: { count?: number }) {
   return (
-    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4 sm:gap-5">
+    <div className="tv-grid-skeleton grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4 sm:gap-5">
       {Array.from({ length: count }).map((_, idx) => (
         <div key={idx} className="animate-pulse">
           <div className="aspect-[2/3] w-full rounded-xl bg-[#16161C]" />

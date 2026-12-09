@@ -10,6 +10,7 @@ import { Navbar } from './components/Navbar';
 import { SearchBar } from './components/SearchBar';
 import { SettingsPage } from './components/SettingsPage';
 import { TVDetails } from './components/TVDetails';
+import { TvPointerOverlay } from './components/TvPointerOverlay';
 import { VideoPlayer } from './components/VideoPlayer';
 import { Watchlist } from './components/Watchlist';
 import { routeToUrl, useRouter } from './hooks/useRouter';
@@ -17,10 +18,17 @@ import { useTvNavigation } from './hooks/useTvNavigation';
 import { useWatchlist } from './hooks/useWatchlist';
 import { useWatchProgress } from './hooks/useWatchProgress';
 import type { MediaSummary, MediaType, WatchProgressItem } from './types/media';
+import { useRemoteControlMode } from './utils/remoteControlMode';
 
 export default function App() {
   const { route, navDirection, navigate, goBack } = useRouter();
-  useTvNavigation({ routeKey: routeToUrl(route), navDirection, onBack: goBack });
+  const { mode: remoteControlMode } = useRemoteControlMode();
+  useTvNavigation({
+    routeKey: routeToUrl(route),
+    navDirection,
+    controlMode: remoteControlMode,
+    onBack: goBack,
+  });
   const {
     continueWatchingItems,
     recentlyWatchedItems,
@@ -131,7 +139,6 @@ export default function App() {
         {route.view === 'home' && (
           <HomePage
             continueWatchingItems={continueWatchingItems}
-            recentlyWatchedItems={recentlyWatchedItems}
             onNavigate={(r) => navigate(r)}
             onSelectMedia={handleSelectMedia}
             onPlayMedia={handlePlayMediaSummary}
@@ -279,6 +286,7 @@ export default function App() {
 
       <Footer onNavigate={(r) => navigate(r)} />
       <MobileNavigation route={route} onNavigate={(r) => navigate(r)} />
+      <TvPointerOverlay />
     </div>
   );
 }

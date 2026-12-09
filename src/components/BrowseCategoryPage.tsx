@@ -1,10 +1,11 @@
 import { ArrowLeft, Loader2, Search, X } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BROWSE_CATEGORIES,
   fetchBrowseCategoryPage,
   type BrowseSortOption,
 } from '../constants/browseCategories';
+import { useLoadMoreFocus } from '../hooks/useLoadMoreFocus';
 import { ApiError, fetchGenres } from '../services/tmdb';
 import type { BrowseCategoryId, Genre, MediaSummary, MediaType } from '../types/media';
 import { EmptyState, ErrorNotice, GridSkeleton, TmdbSetupNotice } from './FeedbackStates';
@@ -32,7 +33,9 @@ export function BrowseCategoryPage({
   const meta = BROWSE_CATEGORIES[category];
 
   const [sortBy, setSortBy] = useState<BrowseSortOption>(meta.defaultSort);
-  const [language, setLanguage] = useState<'all' | 'en' | 'hi'>(meta.fixedLanguage ?? 'all');
+  const [language, setLanguage] = useState<'all' | 'en' | 'hi'>(
+    meta.fixedLanguage === 'en' || meta.fixedLanguage === 'hi' ? meta.fixedLanguage : 'all'
+  );
   const [genres, setGenres] = useState<Genre[]>([]);
   const [selectedGenre, setSelectedGenre] = useState<number | null>(null);
   const [filterText, setFilterText] = useState('');
@@ -44,11 +47,26 @@ export function BrowseCategoryPage({
   const [loading, setLoading] = useState(true);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
+
+  const loadingMoreRef = useRef(false);
+  const gridRef = useRef<HTMLDivElement>(null);
+  const loadMoreBtnRef = useRef<HTMLButtonElement>(null);
+
+  const { captureLoadMoreFocus } = useLoadMoreFocus({
+    gridRef,
+    loadMoreRef: loadMoreBtnRef,
+    hasMore: page < totalPages && !filterText.trim(),
+    loadingMore,
+    itemCount: items.length,
+  });
 
   useEffect(() => {
     setSortBy(meta.defaultSort);
-    setLanguage(meta.fixedLanguage ?? 'all');
+    setLanguage(
+      meta.fixedLanguage === 'en' || meta.fixedLanguage === 'hi' ? meta.fixedLanguage : 'all'
+    );
     setSelectedGenre(null);
     setFilterText('');
     fetchGenres(meta.mediaType)
@@ -58,10 +76,16 @@ export function BrowseCategoryPage({
 
   const loadPage = async (targetPage: number, append: boolean) => {
     if (append) {
+      if (loadingMoreRef.current) return;
+      loadingMoreRef.current = true;
       setLoadingMore(true);
+      setLoadMoreError(null);
     } else {
+      loadingMoreRef.current = false;
       setLoading(true);
+      setLoadingMore(false);
       setError(null);
+      setLoadMoreError(null);
       setErrorCode(null);
     }
 
@@ -82,9 +106,17 @@ export function BrowseCategoryPage({
         return [...prev, ...data.results.filter((m) => !seen.has(m.id))];
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to load category.');
-      setErrorCode(err instanceof ApiError ? err.code : 'LOAD_ERROR');
+      const message = err instanceof Error ? err.message : 'Unable to load category.';
+      if (append) {
+        setLoadMoreError(message);
+      } else {
+        setError(message);
+        setErrorCode(err instanceof ApiError ? err.code : 'LOAD_ERROR');
+      }
     } finally {
+      if (append) {
+        loadingMoreRef.current = false;
+      }
       setLoading(false);
       setLoadingMore(false);
     }
@@ -105,10 +137,12 @@ export function BrowseCategoryPage({
     );
   }, [items, filterText]);
 
+  const showTrendingSort =
+    meta.fixedOriginCountry === 'PK' ||
+    (meta.defaultSort === 'trending' && !meta.fixedLanguage && selectedGenre === null && language === 'all');
+
   const sortOptions: Array<{ id: BrowseSortOption; label: string }> = [
-    ...(meta.defaultSort === 'trending' && !meta.fixedLanguage && selectedGenre === null && language === 'all'
-      ? [{ id: 'trending' as const, label: 'Trending' }]
-      : []),
+    ...(showTrendingSort ? [{ id: 'trending' as const, label: 'Trending' }] : []),
     { id: 'popular', label: 'Popular' },
     { id: 'latest', label: 'Newest First' },
     { id: 'top_rated', label: 'Top Rated' },
@@ -160,7 +194,7 @@ export function BrowseCategoryPage({
 
       {/* Filter Toolbar: Language (when not locked) + Quick Title Filter */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 mb-5">
-        {!meta.fixedLanguage ? (
+        {!meta.fixedLanguage && !meta.fixedOriginCountry ? (
           <div
             data-tv-row="browse-language"
             className="flex items-center gap-1.5 p-1 rounded-xl bg-[#121217] border border-white/10 self-start"
@@ -189,10 +223,20 @@ export function BrowseCategoryPage({
           </div>
         ) : (
           <p className="text-xs sm:text-sm text-zinc-400 tabular-nums">
-            Filtered by original language:{' '}
-            <span className="text-zinc-200 font-medium">
-              {meta.fixedLanguage === 'hi' ? 'Hindi (hi)' : 'English (en)'}
-            </span>
+            {meta.fixedOriginCountry === 'PK' ? (
+              <>
+                Origin:{' '}
+                <span className="text-zinc-200 font-medium">Pakistan (PK)</span> · Original language:{' '}
+                <span className="text-zinc-200 font-medium">Urdu (ur)</span>
+              </>
+            ) : (
+              <>
+                Filtered by original language:{' '}
+                <span className="text-zinc-200 font-medium">
+                  {meta.fixedLanguage === 'hi' ? 'Hindi (hi)' : 'English (en)'}
+                </span>
+              </>
+            )}
           </p>
         )}
 
@@ -234,7 +278,7 @@ export function BrowseCategoryPage({
                 : 'bg-[#121217] hover:bg-[#1B1B23] text-zinc-300 border border-white/10'
             }`}
           >
-            All Genres
+            {meta.fixedOriginCountry === 'PK' ? 'All Dramas' : 'All Genres'}
           </button>
           {genres.map((genre) => {
             const active = selectedGenre === genre.id;
@@ -284,7 +328,7 @@ export function BrowseCategoryPage({
               onOpenSearch(filterText.trim());
             } else {
               setSelectedGenre(null);
-              if (!meta.fixedLanguage) setLanguage('all');
+              if (!meta.fixedLanguage && !meta.fixedOriginCountry) setLanguage('all');
               setSortBy(meta.defaultSort);
             }
           }}
@@ -310,7 +354,10 @@ export function BrowseCategoryPage({
             )}
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4 sm:gap-5">
+          <div
+            ref={gridRef}
+            className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4 sm:gap-5"
+          >
             {filteredItems.map((item) => (
               <MovieCard
                 key={`${item.mediaType}-${item.id}`}
@@ -330,15 +377,31 @@ export function BrowseCategoryPage({
           </div>
 
           {page < totalPages && !filterText.trim() && (
-            <div className="mt-10 flex justify-center">
+            <div className="mt-10 flex flex-col items-center gap-3 [overflow-anchor:none]">
+              {loadMoreError && (
+                <p role="alert" className="text-xs sm:text-sm text-red-400 text-center">
+                  {loadMoreError}
+                </p>
+              )}
               <button
+                ref={loadMoreBtnRef}
                 type="button"
-                onClick={() => loadPage(page + 1, true)}
-                disabled={loadingMore}
-                className="min-h-[44px] px-6 py-2.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/12 text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors cursor-pointer disabled:opacity-50"
+                data-tv-focus-key="browse-load-more"
+                aria-disabled={loadingMore}
+                aria-busy={loadingMore}
+                onClick={() => {
+                  if (loadingMoreRef.current || loadingMore) return;
+                  captureLoadMoreFocus();
+                  void loadPage(page + 1, true);
+                }}
+                className={`min-h-[44px] px-6 py-2.5 rounded-lg bg-white/10 hover:bg-white/15 border border-white/12 text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E50914] ${
+                  loadingMore ? 'opacity-50 cursor-wait' : 'cursor-pointer'
+                }`}
               >
                 {loadingMore && <Loader2 className="w-4 h-4 animate-spin" />}
-                <span>{loadingMore ? 'Loading more...' : 'Load More'}</span>
+                <span>
+                  {loadingMore ? 'Loading more...' : loadMoreError ? 'Retry Load More' : 'Load More'}
+                </span>
               </button>
             </div>
           )}

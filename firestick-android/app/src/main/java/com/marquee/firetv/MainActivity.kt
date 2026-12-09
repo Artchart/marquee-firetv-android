@@ -13,7 +13,10 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
+import android.os.SystemClock
+import android.view.InputDevice
 import android.view.KeyEvent
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
@@ -53,17 +56,12 @@ import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : AppCompatActivity() {
 
-    private enum class MediaAction(val jsName: String) {
-        TOGGLE("toggle"),
-        FORWARD("forward"),
-        REWIND("rewind")
-    }
-
     private lateinit var rootContainer: FrameLayout
     private lateinit var swipeRefresh: SwipeRefreshLayout
     private lateinit var webView: WebView
     private lateinit var btnPhoneMenu: ImageButton
     private lateinit var fullscreenContainer: FrameLayout
+    private lateinit var tvPointerView: TvPointerView
     private lateinit var splashOverlay: LinearLayout
     private lateinit var errorOverlay: LinearLayout
     private lateinit var errorMessage: TextView
@@ -83,16 +81,62 @@ class MainActivity : AppCompatActivity() {
 
     private var updatePromptDialog: AlertDialog? = null
     private var downloadDialog: AlertDialog? = null
+    private var quickMenuDialog: AlertDialog? = null
     private var activeDownloadCancelFlag: AtomicBoolean? = null
     private var hasTriggeredStartupUpdateCheck = false
 
     @Volatile
     private var isIframeFocusedByRemote = false
 
+    @Volatile
+    private var isMouseModeEnabled = false
+
+    private val heldPointerDirs = mutableSetOf<Int>()
+    private var pointerHoldStartedAt = 0L
+    private var lastEdgeScrollAt = 0L
+
+    private val pointerLoopRunnable = object : Runnable {
+        override fun run() {
+            if (!isTvDevice || !isMouseModeEnabled || heldPointerDirs.isEmpty() || isNativeOverlayVisible()) {
+                return
+            }
+            val density = resources.displayMetrics.density
+            val elapsed = (SystemClock.uptimeMillis() - pointerHoldStartedAt).coerceAtLeast(0L)
+            val progress = (elapsed / 380f).coerceIn(0f, 1f)
+            val speed = (5.5f + progress * 11.5f) * density
+
+            var dx = 0f
+            var dy = 0f
+            if (heldPointerDirs.contains(KeyEvent.KEYCODE_DPAD_LEFT)) dx -= speed
+            if (heldPointerDirs.contains(KeyEvent.KEYCODE_DPAD_RIGHT)) dx += speed
+            if (heldPointerDirs.contains(KeyEvent.KEYCODE_DPAD_UP)) dy -= speed
+            if (heldPointerDirs.contains(KeyEvent.KEYCODE_DPAD_DOWN)) dy += speed
+
+            if (dx != 0f && dy != 0f) {
+                val inv = 0.7071f
+                dx *= inv
+                dy *= inv
+            }
+
+            advanceNativePointer(dx, dy)
+            mainHandler.postDelayed(this, 16L)
+        }
+    }
+
     private inner class MarqueeNativeBridge {
         @JavascriptInterface
         fun setIframeFocused(focused: Boolean) {
             isIframeFocusedByRemote = focused
+        }
+
+        @JavascriptInterface
+        fun setRemoteControlMode(mode: String) {
+            val enableMouse = mode == "mouse"
+            mainHandler.post {
+                if (!isFinishing && !isDestroyed) {
+                    applyRemoteControlMode(enableMouse)
+                }
+            }
         }
     }
 
@@ -120,6 +164,7 @@ class MainActivity : AppCompatActivity() {
         webView = findViewById(R.id.webView)
         btnPhoneMenu = findViewById(R.id.btnPhoneMenu)
         fullscreenContainer = findViewById(R.id.fullscreenContainer)
+        tvPointerView = findViewById(R.id.tvPointerView)
         splashOverlay = findViewById(R.id.splashOverlay)
         errorOverlay = findViewById(R.id.errorOverlay)
         errorMessage = findViewById(R.id.errorMessage)
@@ -475,6 +520,9 @@ class MainActivity : AppCompatActivity() {
                     )
                 )
                 fullscreenContainer.visibility = View.VISIBLE
+                fullscreenContainer.isFocusable = true
+                fullscreenContainer.isFocusableInTouchMode = true
+                fullscreenContainer.descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
                 swipeRefresh.visibility = View.GONE
                 fullscreenContainer.requestFocus()
 
@@ -492,9 +540,122 @@ class MainActivity : AppCompatActivity() {
     private fun injectTvFlagIfNeeded(view: WebView?) {
         if (!isTvDevice || view == null) return
         view.evaluateJavascript(
-            "(function(){window.__MARQUEE_IS_TV__=true;window.dispatchEvent(new CustomEvent('marquee:tv-detected'));})();",
+            "(function(){window.__MARQUEE_IS_TV__=true;window.__MARQUEE_NATIVE_POINTER__=true;window.dispatchEvent(new CustomEvent('marquee:tv-detected'));})();",
             null
         )
+    }
+
+    private fun isNativeOverlayVisible(): Boolean {
+        return splashOverlay.visibility == View.VISIBLE ||
+            errorOverlay.visibility == View.VISIBLE ||
+            updatePromptDialog?.isShowing == true ||
+            downloadDialog?.isShowing == true ||
+            quickMenuDialog?.isShowing == true
+    }
+
+    private fun updateNativePointerVisibility() {
+        if (!this::tvPointerView.isInitialized) return
+        val shouldShow = isTvDevice && isMouseModeEnabled && !isNativeOverlayVisible()
+        if (shouldShow) {
+            if (tvPointerView.visibility != View.VISIBLE) {
+                tvPointerView.visibility = View.VISIBLE
+                tvPointerView.post {
+                    tvPointerView.ensureInitialized()
+                    tvPointerView.invalidate()
+                }
+            }
+        } else {
+            heldPointerDirs.clear()
+            mainHandler.removeCallbacks(pointerLoopRunnable)
+            tvPointerView.visibility = View.GONE
+        }
+    }
+
+    private fun applyRemoteControlMode(enableMouse: Boolean) {
+        isMouseModeEnabled = enableMouse
+        updateNativePointerVisibility()
+        if (!enableMouse && isTvDevice && !isNativeOverlayVisible()) {
+            if (customView != null) {
+                fullscreenContainer.requestFocus()
+            } else {
+                webView.requestFocus()
+            }
+        }
+    }
+
+    private fun advanceNativePointer(dx: Float, dy: Float) {
+        if (!this::tvPointerView.isInitialized) return
+        tvPointerView.moveBy(dx, dy)
+        val px = tvPointerView.pointerX
+        val py = tvPointerView.pointerY
+        val density = resources.displayMetrics.density
+        val now = SystemClock.uptimeMillis()
+
+        val targetView: View = if (customView != null) fullscreenContainer else webView
+        val ptrLoc = IntArray(2)
+        val targetLoc = IntArray(2)
+        tvPointerView.getLocationInWindow(ptrLoc)
+        targetView.getLocationInWindow(targetLoc)
+        val localX = (px + ptrLoc[0] - targetLoc[0]).coerceIn(0f, targetView.width.toFloat().coerceAtLeast(1f))
+        val localY = (py + ptrLoc[1] - targetLoc[1]).coerceIn(0f, targetView.height.toFloat().coerceAtLeast(1f))
+
+        val hoverEvent = MotionEvent.obtain(now, now, MotionEvent.ACTION_HOVER_MOVE, localX, localY, 0)
+        hoverEvent.source = InputDevice.SOURCE_MOUSE
+        targetView.dispatchGenericMotionEvent(hoverEvent)
+        hoverEvent.recycle()
+
+        if (customView == null && now - lastEdgeScrollAt >= 45L) {
+            val viewW = tvPointerView.width.toFloat()
+            val viewH = tvPointerView.height.toFloat()
+            if (dy < 0f && py <= 76f * density) {
+                lastEdgeScrollAt = now
+                webView.evaluateJavascript("window.scrollBy(0, -48);", null)
+            } else if (dy > 0f && py >= viewH - 64f * density) {
+                lastEdgeScrollAt = now
+                webView.evaluateJavascript("window.scrollBy(0, 48);", null)
+            } else if ((dx < 0f && px <= 56f * density) || (dx > 0f && px >= viewW - 56f * density)) {
+                lastEdgeScrollAt = now
+                val cssX = (localX / density).toInt()
+                val cssY = (localY / density).toInt()
+                val dirSign = if (dx < 0f) -240 else 240
+                webView.evaluateJavascript(
+                    "(function(){var el=document.elementFromPoint($cssX,$cssY);var r=el&&el.closest('[data-tv-row],.overflow-x-auto');if(r&&r.scrollWidth>r.clientWidth){r.scrollBy({left:$dirSign,behavior:'smooth'});}})();",
+                    null
+                )
+            }
+        }
+    }
+
+    private fun performNativePointerClick() {
+        if (!this::tvPointerView.isInitialized) return
+        tvPointerView.ensureInitialized()
+        tvPointerView.triggerClickFeedback()
+
+        val targetView: View = if (customView != null) fullscreenContainer else webView
+        val ptrLoc = IntArray(2)
+        val targetLoc = IntArray(2)
+        tvPointerView.getLocationInWindow(ptrLoc)
+        targetView.getLocationInWindow(targetLoc)
+
+        val localX = (tvPointerView.pointerX + ptrLoc[0] - targetLoc[0])
+            .coerceIn(0f, targetView.width.toFloat().coerceAtLeast(1f))
+        val localY = (tvPointerView.pointerY + ptrLoc[1] - targetLoc[1])
+            .coerceIn(0f, targetView.height.toFloat().coerceAtLeast(1f))
+
+        val downTime = SystemClock.uptimeMillis()
+        val downEvent = MotionEvent.obtain(downTime, downTime, MotionEvent.ACTION_DOWN, localX, localY, 0)
+        downEvent.source = InputDevice.SOURCE_TOUCHSCREEN
+        targetView.dispatchTouchEvent(downEvent)
+        downEvent.recycle()
+
+        mainHandler.postDelayed({
+            if (isFinishing || isDestroyed) return@postDelayed
+            val upTime = SystemClock.uptimeMillis()
+            val upEvent = MotionEvent.obtain(downTime, upTime, MotionEvent.ACTION_UP, localX, localY, 0)
+            upEvent.source = InputDevice.SOURCE_TOUCHSCREEN
+            targetView.dispatchTouchEvent(upEvent)
+            upEvent.recycle()
+        }, 28L)
     }
 
     private fun isCurrentlyWatchingVideo(): Boolean {
@@ -754,6 +915,7 @@ class MainActivity : AppCompatActivity() {
             .withEndAction {
                 splashOverlay.visibility = View.GONE
                 updatePhoneControlsVisibility()
+                updateNativePointerVisibility()
             }
             .start()
     }
@@ -800,13 +962,56 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (isTvDevice && isMouseModeEnabled && !isNativeOverlayVisible()) {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_UP,
+                KeyEvent.KEYCODE_DPAD_DOWN,
+                KeyEvent.KEYCODE_DPAD_LEFT,
+                KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                    if (event.action == KeyEvent.ACTION_DOWN) {
+                        if (heldPointerDirs.add(event.keyCode)) {
+                            if (heldPointerDirs.size == 1) {
+                                pointerHoldStartedAt = SystemClock.uptimeMillis()
+                                mainHandler.removeCallbacks(pointerLoopRunnable)
+                                mainHandler.postDelayed(pointerLoopRunnable, 16L)
+                            }
+                            val step = 12f * resources.displayMetrics.density
+                            val dx = when (event.keyCode) {
+                                KeyEvent.KEYCODE_DPAD_LEFT -> -step
+                                KeyEvent.KEYCODE_DPAD_RIGHT -> step
+                                else -> 0f
+                            }
+                            val dy = when (event.keyCode) {
+                                KeyEvent.KEYCODE_DPAD_UP -> -step
+                                KeyEvent.KEYCODE_DPAD_DOWN -> step
+                                else -> 0f
+                            }
+                            advanceNativePointer(dx, dy)
+                        }
+                    } else if (event.action == KeyEvent.ACTION_UP) {
+                        heldPointerDirs.remove(event.keyCode)
+                        if (heldPointerDirs.isEmpty()) {
+                            mainHandler.removeCallbacks(pointerLoopRunnable)
+                        }
+                    }
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_CENTER,
+                KeyEvent.KEYCODE_ENTER,
+                KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                    if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                        performNativePointerClick()
+                    }
+                    return true
+                }
+            }
+        }
+
         if (event.action == KeyEvent.ACTION_DOWN) {
             if (isTvDevice &&
-                splashOverlay.visibility != View.VISIBLE &&
-                errorOverlay.visibility != View.VISIBLE &&
-                customView == null &&
-                updatePromptDialog?.isShowing != true &&
-                downloadDialog?.isShowing != true
+                !isMouseModeEnabled &&
+                !isNativeOverlayVisible() &&
+                customView == null
             ) {
                 when (event.keyCode) {
                     KeyEvent.KEYCODE_DPAD_UP,
@@ -815,7 +1020,12 @@ class MainActivity : AppCompatActivity() {
                     KeyEvent.KEYCODE_DPAD_RIGHT,
                     KeyEvent.KEYCODE_DPAD_CENTER,
                     KeyEvent.KEYCODE_ENTER,
-                    KeyEvent.KEYCODE_NUMPAD_ENTER -> {
+                    KeyEvent.KEYCODE_NUMPAD_ENTER,
+                    KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+                    KeyEvent.KEYCODE_MEDIA_PLAY,
+                    KeyEvent.KEYCODE_MEDIA_PAUSE,
+                    KeyEvent.KEYCODE_MEDIA_FAST_FORWARD,
+                    KeyEvent.KEYCODE_MEDIA_REWIND -> {
                         if (!webView.hasFocus()) {
                             webView.requestFocus()
                         }
@@ -823,55 +1033,29 @@ class MainActivity : AppCompatActivity() {
                 }
             }
 
-            when (event.keyCode) {
-                KeyEvent.KEYCODE_MENU -> {
-                    showQuickMenu()
-                    return true
-                }
-                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
-                KeyEvent.KEYCODE_MEDIA_PLAY,
-                KeyEvent.KEYCODE_MEDIA_PAUSE -> {
-                    dispatchMediaActionToPlayer(MediaAction.TOGGLE)
-                    return true
-                }
-                KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
-                    dispatchMediaActionToPlayer(MediaAction.FORWARD)
-                    return true
-                }
-                KeyEvent.KEYCODE_MEDIA_REWIND -> {
-                    dispatchMediaActionToPlayer(MediaAction.REWIND)
-                    return true
-                }
+            if (event.keyCode == KeyEvent.KEYCODE_MENU) {
+                showQuickMenu()
+                return true
             }
         }
         return super.dispatchKeyEvent(event)
     }
 
-    private fun dispatchMediaActionToPlayer(action: MediaAction) {
-        val script = """
-            (function() {
-              var v = document.querySelector('video');
-              if (v) {
-                if ('${action.jsName}' === 'toggle') {
-                  if (v.paused) { v.play().catch(function(){}); } else { v.pause(); }
-                } else if ('${action.jsName}' === 'forward') {
-                  v.currentTime = Math.min(v.duration || v.currentTime + 10, v.currentTime + 10);
-                } else if ('${action.jsName}' === 'rewind') {
-                  v.currentTime = Math.max(0, v.currentTime - 10);
-                }
-              } else {
-                window.dispatchEvent(new CustomEvent('marquee:media-action', { detail: '${action.jsName}' }));
-              }
-            })();
-        """.trimIndent()
-        webView.evaluateJavascript(script, null)
-    }
-
     private fun showQuickMenu() {
+        heldPointerDirs.clear()
+        mainHandler.removeCallbacks(pointerLoopRunnable)
+
+        val switchModeLabel = if (isMouseModeEnabled) {
+            getString(R.string.menu_switch_to_button)
+        } else {
+            getString(R.string.menu_switch_to_mouse)
+        }
+
         val items = arrayOf(
             getString(R.string.menu_home),
             getString(R.string.menu_search),
             getString(R.string.menu_reload),
+            switchModeLabel,
             getString(R.string.menu_check_updates),
             getString(R.string.menu_clear_cache),
             getString(R.string.menu_exit)
@@ -901,9 +1085,17 @@ class MainActivity : AppCompatActivity() {
                         webView.requestFocus()
                     }
                     3 -> {
-                        checkForUpdates(manualCheck = true)
+                        val nextMode = if (isMouseModeEnabled) "button" else "mouse"
+                        applyRemoteControlMode(nextMode == "mouse")
+                        webView.evaluateJavascript(
+                            "window.dispatchEvent(new CustomEvent('marquee:set-control-mode',{detail:'$nextMode'}));",
+                            null
+                        )
                     }
                     4 -> {
+                        checkForUpdates(manualCheck = true)
+                    }
+                    5 -> {
                         errorOverlay.visibility = View.GONE
                         updatePhoneControlsVisibility()
                         webView.clearCache(true)
@@ -911,13 +1103,17 @@ class MainActivity : AppCompatActivity() {
                         webView.requestFocus()
                         Toast.makeText(this, R.string.cache_cleared, Toast.LENGTH_SHORT).show()
                     }
-                    5 -> finish()
+                    6 -> finish()
                 }
             }
             .setNegativeButton(R.string.menu_close, null)
             .create()
+        quickMenuDialog = menuDialog
+        updateNativePointerVisibility()
         menuDialog.setOnDismissListener {
-            if (!isFinishing && !isDestroyed && errorOverlay.visibility != View.VISIBLE) {
+            quickMenuDialog = null
+            updateNativePointerVisibility()
+            if (!isFinishing && !isDestroyed && errorOverlay.visibility != View.VISIBLE && !isMouseModeEnabled) {
                 webView.requestFocus()
             }
         }
@@ -957,9 +1153,11 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         mainHandler.removeCallbacks(splashFallbackRunnable)
+        mainHandler.removeCallbacks(pointerLoopRunnable)
         activeDownloadCancelFlag?.set(true)
         updatePromptDialog?.dismiss()
         downloadDialog?.dismiss()
+        quickMenuDialog?.dismiss()
         updateExecutor.shutdownNow()
         customViewCallback?.onCustomViewHidden()
         webView.stopLoading()

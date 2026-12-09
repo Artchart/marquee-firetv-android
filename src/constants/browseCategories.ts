@@ -2,6 +2,7 @@ import {
   discoverMedia,
   fetchMoviesCategory,
   fetchNewReleases,
+  fetchPakistaniDramas,
   fetchTrending,
   fetchTvCategory,
   getTodayIsoDate,
@@ -16,7 +17,8 @@ export interface BrowseCategoryMeta {
   title: string;
   subtitle: string;
   mediaType: MediaType;
-  fixedLanguage?: 'en' | 'hi';
+  fixedLanguage?: 'en' | 'hi' | 'ur';
+  fixedOriginCountry?: 'PK';
   defaultSort: BrowseSortOption;
 }
 
@@ -97,6 +99,36 @@ export const BROWSE_CATEGORIES: Record<BrowseCategoryId, BrowseCategoryMeta> = {
     fixedLanguage: 'hi',
     defaultSort: 'popular',
   },
+  'pakistani-trending': {
+    id: 'pakistani-trending',
+    title: 'Trending Pakistani Dramas',
+    subtitle:
+      'Currently active and trending Urdu-language drama series originating from Pakistan.',
+    mediaType: 'tv',
+    fixedLanguage: 'ur',
+    fixedOriginCountry: 'PK',
+    defaultSort: 'trending',
+  },
+  'pakistani-new': {
+    id: 'pakistani-new',
+    title: 'New Pakistani Dramas',
+    subtitle:
+      'Recently premiered Urdu-language drama series from Pakistan, newest first.',
+    mediaType: 'tv',
+    fixedLanguage: 'ur',
+    fixedOriginCountry: 'PK',
+    defaultSort: 'latest',
+  },
+  'pakistani-popular': {
+    id: 'pakistani-popular',
+    title: 'Popular Pakistani Dramas',
+    subtitle:
+      'Popular Urdu-language drama series from Pakistan, including timeless favorites.',
+    mediaType: 'tv',
+    fixedLanguage: 'ur',
+    fixedOriginCountry: 'PK',
+    defaultSort: 'popular',
+  },
 };
 
 export async function fetchBrowseCategoryPage(
@@ -112,6 +144,25 @@ export async function fetchBrowseCategoryPage(
   const page = options.page ?? 1;
   const sort = options.sortBy ?? meta.defaultSort;
   const genreId = options.genreId ?? null;
+
+  if (meta.fixedOriginCountry === 'PK') {
+    if (sort === 'trending') {
+      return fetchPakistaniDramas('trending', { page, genreId });
+    }
+    if (sort === 'latest') {
+      return fetchPakistaniDramas('new', { page, genreId });
+    }
+    if (sort === 'top_rated') {
+      return fetchPakistaniDramas('popular', {
+        page,
+        genreId,
+        sortBy: 'vote_average.desc',
+        minVotes: 5,
+      });
+    }
+    return fetchPakistaniDramas('popular', { page, genreId });
+  }
+
   const effectiveLang = meta.fixedLanguage ?? (options.language && options.language !== 'all' ? options.language : null);
 
   if (sort === 'trending' && !genreId && !effectiveLang) {

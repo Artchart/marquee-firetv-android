@@ -277,12 +277,30 @@ async function startServer(): Promise<void> {
         return;
       }
 
+      const rawOriginCountry =
+        typeof req.query.with_origin_country === 'string'
+          ? req.query.with_origin_country.trim().toUpperCase()
+          : '';
+      if (rawOriginCountry && !/^[A-Z]{2}(\|[A-Z]{2})*$/.test(rawOriginCountry)) {
+        res.status(400).json({ code: 'INVALID_PARAM', error: 'Invalid origin country filter.' });
+        return;
+      }
+
       const dateRegex = /^\d{4}-\d{2}-\d{2}$/;
       const rawDateLte =
         typeof req.query.date_lte === 'string' ? req.query.date_lte.trim() : '';
       const rawDateGte =
         typeof req.query.date_gte === 'string' ? req.query.date_gte.trim() : '';
-      if ((rawDateLte && !dateRegex.test(rawDateLte)) || (rawDateGte && !dateRegex.test(rawDateGte))) {
+      const rawAirDateLte =
+        typeof req.query.air_date_lte === 'string' ? req.query.air_date_lte.trim() : '';
+      const rawAirDateGte =
+        typeof req.query.air_date_gte === 'string' ? req.query.air_date_gte.trim() : '';
+      if (
+        (rawDateLte && !dateRegex.test(rawDateLte)) ||
+        (rawDateGte && !dateRegex.test(rawDateGte)) ||
+        (rawAirDateLte && !dateRegex.test(rawAirDateLte)) ||
+        (rawAirDateGte && !dateRegex.test(rawAirDateGte))
+      ) {
         res.status(400).json({ code: 'INVALID_PARAM', error: 'Invalid date filter format.' });
         return;
       }
@@ -313,6 +331,9 @@ async function startServer(): Promise<void> {
       if (rawLang) {
         params.with_original_language = rawLang;
       }
+      if (rawOriginCountry) {
+        params.with_origin_country = rawOriginCountry;
+      }
       if (rawDateLte) {
         params[mediaType === 'movie' ? 'primary_release_date.lte' : 'first_air_date.lte'] =
           rawDateLte;
@@ -320,6 +341,14 @@ async function startServer(): Promise<void> {
       if (rawDateGte) {
         params[mediaType === 'movie' ? 'primary_release_date.gte' : 'first_air_date.gte'] =
           rawDateGte;
+      }
+      if (mediaType === 'tv') {
+        if (rawAirDateLte) {
+          params['air_date.lte'] = rawAirDateLte;
+        }
+        if (rawAirDateGte) {
+          params['air_date.gte'] = rawAirDateGte;
+        }
       }
       if (minVotes !== null) {
         params['vote_count.gte'] = String(minVotes);

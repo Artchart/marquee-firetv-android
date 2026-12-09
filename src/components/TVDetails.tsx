@@ -1,4 +1,4 @@
-import { ArrowLeft, Bookmark, Check, Play, Tv } from 'lucide-react';
+import { ArrowLeft, Bookmark, Check, Play, ShieldAlert, ShieldCheck, Tv } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ApiError,
@@ -8,6 +8,8 @@ import {
   getPosterUrl,
 } from '../services/tmdb';
 import { formatLanguageName } from '../constants/languages';
+import { isMarqueeShieldActive } from '../shield/protection';
+import { updateShieldSettings, useMarqueeShield } from '../shield/storage';
 import type {
   EpisodeItem,
   EpisodeProgressEntry,
@@ -70,6 +72,8 @@ export function TVDetails({
 
   const [posterFailed, setPosterFailed] = useState(false);
   const [backdropFailed, setBackdropFailed] = useState(false);
+  const { settings: shieldSettings } = useMarqueeShield();
+  const shieldActive = isMarqueeShieldActive(shieldSettings);
 
   const loadShow = async () => {
     setLoading(true);
@@ -333,6 +337,26 @@ export function TVDetails({
                       <span>Add to My List</span>
                     </>
                   )}
+                </button>
+
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={shieldSettings.enabled}
+                  aria-label={`Marquee Shield ad blocker (${shieldActive ? 'On' : 'Off'}). Activate to switch.`}
+                  onClick={() => updateShieldSettings({ enabled: !shieldSettings.enabled })}
+                  className={`min-h-[44px] px-4 py-2.5 rounded-lg border text-sm font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white ${
+                    shieldActive
+                      ? 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/40 text-emerald-200'
+                      : 'bg-red-500/12 hover:bg-red-500/20 border-red-500/35 text-red-200'
+                  }`}
+                >
+                  {shieldActive ? (
+                    <ShieldCheck className="w-4 h-4 shrink-0 text-emerald-400" />
+                  ) : (
+                    <ShieldAlert className="w-4 h-4 shrink-0 text-red-400" />
+                  )}
+                  <span>{shieldActive ? 'Shield: On' : 'Shield: Off'}</span>
                 </button>
               </div>
             </div>

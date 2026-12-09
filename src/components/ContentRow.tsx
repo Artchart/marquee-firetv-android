@@ -3,13 +3,29 @@ import { type ReactNode, useRef } from 'react';
 
 interface ContentRowProps {
   title: string;
+  eyebrow?: string;
   subtitle?: string;
   actionLabel?: string;
+  actionAriaLabel?: string;
   onAction?: () => void;
+  headerControls?: ReactNode;
+  accentTone?: 'default' | 'emerald' | 'amber';
+  className?: string;
   children: ReactNode;
 }
 
-export function ContentRow({ title, subtitle, actionLabel, onAction, children }: ContentRowProps) {
+export function ContentRow({
+  title,
+  eyebrow,
+  subtitle,
+  actionLabel,
+  actionAriaLabel,
+  onAction,
+  headerControls,
+  accentTone = 'default',
+  className = '',
+  children,
+}: ContentRowProps) {
   const scrollerRef = useRef<HTMLDivElement>(null);
 
   const scrollByAmount = (direction: 'left' | 'right') => {
@@ -22,25 +38,55 @@ export function ContentRow({ title, subtitle, actionLabel, onAction, children }:
     });
   };
 
+  const eyebrowColorClass =
+    accentTone === 'emerald'
+      ? 'text-emerald-300/90'
+      : accentTone === 'amber'
+        ? 'text-amber-300/90'
+        : 'text-zinc-400';
+
+  const actionToneClass =
+    accentTone === 'emerald'
+      ? 'bg-emerald-500/12 hover:bg-emerald-500/22 border-emerald-400/25 text-emerald-100 hover:text-white focus-visible:ring-emerald-400'
+      : accentTone === 'amber'
+        ? 'bg-amber-500/12 hover:bg-amber-500/22 border-amber-400/25 text-amber-100 hover:text-white focus-visible:ring-amber-400'
+        : 'bg-white/8 hover:bg-white/15 border-white/10 text-zinc-200 hover:text-white focus-visible:ring-[#E50914]';
+
   return (
-    <section className="relative group/row py-4 sm:py-5">
-      <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10">
-        <div className="flex items-baseline justify-between gap-4 mb-3.5">
+    <section className={`tv-content-row relative group/row py-4 sm:py-5 ${className}`.trim()}>
+      <div className="tv-row-container max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10">
+        <div
+          className={`tv-row-header flex justify-between gap-3 mb-3.5 ${
+            headerControls ? 'flex-col md:flex-row md:items-end' : 'flex-row items-end'
+          }`}
+        >
           <div className="min-w-0">
-            <h2 className="font-display text-lg sm:text-xl lg:text-2xl font-bold tracking-tight text-white truncate">
+            {eyebrow && (
+              <p className={`tv-row-eyebrow text-[11px] sm:text-xs font-semibold tracking-wide mb-0.5 truncate ${eyebrowColorClass}`}>
+                {eyebrow}
+              </p>
+            )}
+            <h2 className="tv-row-title font-display text-lg sm:text-xl lg:text-2xl font-bold tracking-tight text-white truncate">
               {title}
             </h2>
-            {subtitle && <p className="text-xs sm:text-sm text-zinc-400 mt-0.5 truncate">{subtitle}</p>}
+            {subtitle && <p className="tv-row-subtitle text-xs sm:text-sm text-zinc-400 mt-0.5 truncate">{subtitle}</p>}
           </div>
-          {actionLabel && onAction && (
-            <button
-              type="button"
-              onClick={onAction}
-              data-tv-focus-key={`view-all-${title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`}
-              className="min-h-[38px] px-3.5 py-1.5 rounded-lg bg-white/8 hover:bg-white/15 border border-white/10 text-xs sm:text-sm font-semibold text-zinc-200 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E50914]"
-            >
-              {actionLabel}
-            </button>
+          {(headerControls || (actionLabel && onAction)) && (
+            <div className="flex flex-wrap items-center justify-between md:justify-end gap-2 shrink-0">
+              {headerControls}
+              {actionLabel && onAction && (
+                <button
+                  type="button"
+                  onClick={onAction}
+                  aria-label={actionAriaLabel ?? `${actionLabel} ${title}`}
+                  data-tv-focus-key={`view-all-${title.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`}
+                  className={`tv-row-action group/action inline-flex min-h-[38px] px-3.5 py-1.5 rounded-lg border text-xs sm:text-sm font-semibold transition-colors items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 ${actionToneClass}`}
+                >
+                  <span>{actionLabel}</span>
+                  <ChevronRight className="w-3.5 h-3.5 shrink-0 opacity-75 transition-transform duration-150 group-hover/action:translate-x-0.5" />
+                </button>
+              )}
+            </div>
           )}
         </div>
 
@@ -59,7 +105,7 @@ export function ContentRow({ title, subtitle, actionLabel, onAction, children }:
           <div
             ref={scrollerRef}
             data-tv-row="content-row"
-            className="flex gap-3.5 sm:gap-4 overflow-x-auto no-scrollbar scroll-smooth snap-x py-3 px-2 -mx-2"
+            className="tv-row-scroller flex gap-3.5 sm:gap-4 overflow-x-auto no-scrollbar scroll-smooth snap-x py-3 px-2 -mx-2"
           >
             {children}
           </div>

@@ -10,7 +10,10 @@ import {
   Loader2,
   Maximize,
   Minimize,
+  MousePointer,
   RotateCcw,
+  ShieldAlert,
+  ShieldCheck,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { formatLanguageName } from '../constants/languages';
@@ -28,7 +31,13 @@ import {
   fetchSeasonDetails,
   fetchTvDetails,
 } from '../services/tmdb';
-import { setActiveShieldProvider } from '../shield/storage';
+import { getProviderShieldStatus } from '../shield/protection';
+import {
+  setActiveShieldProvider,
+  updateShieldSettings,
+  useMarqueeShield,
+} from '../shield/storage';
+import { useRemoteControlMode } from '../utils/remoteControlMode';
 import type {
   EpisodeItem,
   EpisodeProgressEntry,
@@ -39,19 +48,15 @@ import type {
 } from '../types/media';
 import { EpisodeCard } from './EpisodeCard';
 import { ErrorNotice, TmdbSetupNotice } from './FeedbackStates';
-import { PlayerSourceVariants, type PlayerTrackOption } from './PlayerSourceVariants';
+import {
+  PlayerSourceVariants,
+  type PlayerTrackOption,
+  type RemotePlayerControlState,
+} from './PlayerSourceVariants';
 import { ProviderSelector } from './ProviderSelector';
 import { SeasonSelector } from './SeasonSelector';
 
 const PREFERRED_PROVIDER_STORAGE_KEY = 'marquee_preferred_provider_v1';
-
-declare global {
-  interface Window {
-    MarqueeNative?: {
-      setIframeFocused?: (focused: boolean) => void;
-    };
-  }
-}
 
 function readPreferredProvider(): ProviderId {
   try {
@@ -143,12 +148,20 @@ export function VideoPlayer({
   const [playerReloadKey, setPlayerReloadKey] = useState(0);
 
   const [vidriftDiscovering, setVidriftDiscovering] = useState(false);
+  const [vidriftStateReady, setVidriftStateReady] = useState(false);
+  const [vidriftPaused, setVidriftPaused] = useState(false);
+  const [vidriftMuted, setVidriftMuted] = useState(false);
+  const [vidriftVolume, setVidriftVolume] = useState(1);
   const [vidriftAudios, setVidriftAudios] = useState<PlayerTrackOption[]>([]);
   const [vidriftActiveAudio, setVidriftActiveAudio] = useState<string | number | null>(null);
   const [vidriftSources, setVidriftSources] = useState<PlayerTrackOption[]>([]);
   const [vidriftActiveSource, setVidriftActiveSource] = useState<string | number | null>(null);
   const [vidriftServers, setVidriftServers] = useState<PlayerTrackOption[]>([]);
   const [vidriftActiveServer, setVidriftActiveServer] = useState<string | number | null>(null);
+  const [vidriftQualities, setVidriftQualities] = useState<PlayerTrackOption[]>([]);
+  const [vidriftActiveQuality, setVidriftActiveQuality] = useState<string | number | null>(null);
+  const [vidriftSubtitles, setVidriftSubtitles] = useState<PlayerTrackOption[]>([]);
+  const [vidriftActiveSubtitle, setVidriftActiveSubtitle] = useState<string | number | null>(null);
   const [vidriftNotice, setVidriftNotice] = useState<string | null>(null);
 
   const [serverByProvider, setServerByProvider] = useState<Partial<Record<ProviderId, string>>>(
@@ -158,9 +171,18 @@ export function VideoPlayer({
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const playerContainerRef = useRef<HTMLDivElement>(null);
   const controlPlayerBtnRef = useRef<HTMLButtonElement>(null);
+  const backBtnRef = useRef<HTMLButtonElement>(null);
   const errorActionsRef = useRef<HTMLDivElement>(null);
+  const hasAutoFocusedPlayerRef = useRef<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [playerFrameActive, setPlayerFrameActive] = useState(false);
+  const { mode: remoteControlMode, toggleMode: toggleRemoteControlMode } = useRemoteControlMode();
+  const { settings: shieldSettings } = useMarqueeShield();
+  const shieldStatus = useMemo(
+    () => getProviderShieldStatus(shieldSettings, selectedProvider.id),
+    [shieldSettings, selectedProvider.id]
+  );
+  const shieldActive = shieldStatus.globalActive;
   const lastPlaybackTimeRef = useRef<number>(0);
   const pendingResumeRef = useRef<{
     time: number;
@@ -251,11 +273,15 @@ export function VideoPlayer({
     return () => document.removeEventListener('fullscreenchange', onFullscreenChange);
   }, []);
 
+  const playbackFocusKey = `${mode}-${tmdbId}-${season}-${episode}`;
+
   const exitPlayerFrameControl = useCallback(() => {
+    iframeRef.current?.blur();
     setPlayerFrameActive(false);
     window.MarqueeNative?.setIframeFocused?.(false);
     window.requestAnimationFrame(() => {
-      controlPlayerBtnRef.current?.focus({ preventScroll: true });
+      const target = controlPlayerBtnRef.current ?? backBtnRef.current;
+      target?.focus({ preventScroll: true });
     });
   }, []);
 
@@ -269,6 +295,28 @@ export function VideoPlayer({
     });
   }, [playerUrl, playbackError]);
 
+  const tryInitialPlayerFocus = useCallback(() => {
+    if (!playerUrl || playbackError) return;
+    if (remoteControlMode === 'mouse') return;
+    if (hasAutoFocusedPlayerRef.current === playbackFocusKey) return;
+    const isTvNav =
+      document.documentElement.getAttribute('data-tv-nav') === 'true' ||
+      window.__MARQUEE_IS_TV__ === true;
+    if (!isTvNav) return;
+
+    const active = document.activeElement;
+    if (active && active !== document.body && active !== iframeRef.current) {
+      return;
+    }
+
+    hasAutoFocusedPlayerRef.current = playbackFocusKey;
+    setPlayerFrameActive(true);
+    window.MarqueeNative?.setIframeFocused?.(true);
+    window.requestAnimationFrame(() => {
+      iframeRef.current?.focus({ preventScroll: true });
+    });
+  }, [playerUrl, playbackError, playbackFocusKey, remoteControlMode]);
+
   useEffect(() => {
     window.MarqueeNative?.setIframeFocused?.(playerFrameActive);
     return () => {
@@ -278,17 +326,34 @@ export function VideoPlayer({
 
   useEffect(() => {
     const handleBeforeBack = (e: Event) => {
-      if (playerFrameActive) {
+      if (playerFrameActive || document.activeElement === iframeRef.current) {
         e.preventDefault();
         exitPlayerFrameControl();
       }
     };
     const handleNativeExit = () => {
-      if (playerFrameActive) {
+      if (playerFrameActive || document.activeElement === iframeRef.current) {
         exitPlayerFrameControl();
       }
     };
-    const handleMediaAction = () => {
+    const handleMediaAction = (e: Event) => {
+      const action = (e as CustomEvent<string>).detail ?? 'toggle';
+      if (selectedProvider.id === 'vidrift' && vidriftStateReady) {
+        e.preventDefault();
+        if (action === 'forward') {
+          sendVidriftCommand({ type: 'vidrift:skip', seconds: 10 });
+          return;
+        }
+        if (action === 'rewind') {
+          sendVidriftCommand({ type: 'vidrift:skip', seconds: -10 });
+          return;
+        }
+        const nextPaused = !vidriftPaused;
+        setVidriftPaused(nextPaused);
+        sendVidriftCommand({ type: vidriftPaused ? 'vidrift:play' : 'vidrift:pause' });
+        return;
+      }
+
       if (!playerFrameActive && playerUrl && !playbackError) {
         const video = playerContainerRef.current?.querySelector('video');
         if (!video) {
@@ -304,17 +369,27 @@ export function VideoPlayer({
       window.removeEventListener('marquee:exit-player-focus', handleNativeExit);
       window.removeEventListener('marquee:media-action', handleMediaAction);
     };
-  }, [playerFrameActive, playerUrl, playbackError, exitPlayerFrameControl, enterPlayerFrameControl]);
-
-  useEffect(() => {
-    setPlayerFrameActive(false);
-  }, [selectedProvider.id, mode, tmdbId, season, episode, playerReloadKey]);
+  }, [
+    playerFrameActive,
+    playerUrl,
+    playbackError,
+    selectedProvider.id,
+    vidriftStateReady,
+    vidriftPaused,
+    sendVidriftCommand,
+    exitPlayerFrameControl,
+    enterPlayerFrameControl,
+  ]);
 
   useEffect(() => {
     if (!playbackError && urlResolution.ok) return;
+    setPlayerFrameActive(false);
+    window.MarqueeNative?.setIframeFocused?.(false);
     if (document.documentElement.getAttribute('data-tv-nav') !== 'true') return;
     window.requestAnimationFrame(() => {
-      const firstAction = errorActionsRef.current?.querySelector<HTMLButtonElement>('button:not([disabled])');
+      const firstAction = errorActionsRef.current?.querySelector<HTMLButtonElement>(
+        'button:not([disabled])'
+      );
       firstAction?.focus({ preventScroll: true });
     });
   }, [playbackError, urlResolution.ok]);
@@ -333,18 +408,27 @@ export function VideoPlayer({
   useEffect(() => {
     lastPlaybackTimeRef.current = 0;
     pendingResumeRef.current = null;
+    hasAutoFocusedPlayerRef.current = null;
   }, [mode, tmdbId, season, episode]);
 
   // Reset iframe loading & VidRift variant discovery state when stream URL or provider changes
   useEffect(() => {
     setIframeLoaded(false);
     setPlaybackError(null);
+    setVidriftStateReady(false);
+    setVidriftPaused(false);
+    setVidriftMuted(false);
+    setVidriftVolume(1);
     setVidriftAudios([]);
     setVidriftActiveAudio(null);
     setVidriftSources([]);
     setVidriftActiveSource(null);
     setVidriftServers([]);
     setVidriftActiveServer(null);
+    setVidriftQualities([]);
+    setVidriftActiveQuality(null);
+    setVidriftSubtitles([]);
+    setVidriftActiveSubtitle(null);
     setVidriftNotice(null);
     setVidriftDiscovering(selectedProvider.id === 'vidrift');
   }, [playerUrl, playerReloadKey, selectedProvider.id]);
@@ -510,6 +594,17 @@ export function VideoPlayer({
 
       if (type === 'vidrift:state') {
         setVidriftDiscovering(false);
+        setVidriftStateReady(true);
+
+        if (typeof msg.paused === 'boolean') {
+          setVidriftPaused(msg.paused);
+        }
+        if (typeof msg.muted === 'boolean') {
+          setVidriftMuted(msg.muted);
+        }
+        if (typeof msg.volume === 'number' && Number.isFinite(msg.volume)) {
+          setVidriftVolume(Math.max(0, Math.min(1, msg.volume)));
+        }
 
         const currentTime = typeof msg.currentTime === 'number' ? msg.currentTime : null;
         const duration = typeof msg.duration === 'number' ? msg.duration : null;
@@ -537,6 +632,12 @@ export function VideoPlayer({
         if (Array.isArray(msg.servers)) {
           setVidriftServers(parseTrackArray(msg.servers));
         }
+        if (Array.isArray(msg.qualities)) {
+          setVidriftQualities(parseTrackArray(msg.qualities));
+        }
+        if (Array.isArray(msg.subtitles)) {
+          setVidriftSubtitles(parseTrackArray(msg.subtitles));
+        }
 
         if (typeof msg.audio === 'string' || typeof msg.audio === 'number') {
           setVidriftActiveAudio(msg.audio);
@@ -546,6 +647,12 @@ export function VideoPlayer({
         }
         if (typeof msg.server === 'string' || typeof msg.server === 'number') {
           setVidriftActiveServer(msg.server);
+        }
+        if (typeof msg.quality === 'string' || typeof msg.quality === 'number') {
+          setVidriftActiveQuality(msg.quality);
+        }
+        if (typeof msg.subtitle === 'string' || typeof msg.subtitle === 'number') {
+          setVidriftActiveSubtitle(msg.subtitle);
         }
 
         const pending = pendingResumeRef.current;
@@ -632,6 +739,61 @@ export function VideoPlayer({
       sendVidriftCommand({ type: 'vidrift:resume', currentTime: resumeAt });
     }
   };
+
+  const handleVidriftPlayPause = () => {
+    setVidriftNotice(null);
+    const nextPaused = !vidriftPaused;
+    setVidriftPaused(nextPaused);
+    sendVidriftCommand({ type: vidriftPaused ? 'vidrift:play' : 'vidrift:pause' });
+  };
+
+  const handleVidriftSeek = (seconds: number) => {
+    setVidriftNotice(null);
+    sendVidriftCommand({ type: 'vidrift:skip', seconds });
+  };
+
+  const handleVidriftToggleMute = () => {
+    setVidriftNotice(null);
+    const nextMuted = !vidriftMuted;
+    setVidriftMuted(nextMuted);
+    sendVidriftCommand({ type: 'vidrift:set', muted: nextMuted });
+  };
+
+  const handleVidriftVolumeStep = (delta: number) => {
+    setVidriftNotice(null);
+    const base = vidriftMuted && delta > 0 ? 0 : vidriftVolume;
+    const nextVol = Math.round(Math.max(0, Math.min(1, base + delta)) * 100) / 100;
+    setVidriftVolume(nextVol);
+    setVidriftMuted(nextVol === 0);
+    sendVidriftCommand({ type: 'vidrift:set', volume: nextVol, muted: nextVol === 0 });
+  };
+
+  const handleSelectVidriftQuality = (value: string | number) => {
+    setVidriftNotice(null);
+    setVidriftActiveQuality(value);
+    sendVidriftCommand({ type: 'vidrift:set', quality: value });
+  };
+
+  const handleSelectVidriftSubtitle = (value: string | number) => {
+    setVidriftNotice(null);
+    setVidriftActiveSubtitle(value);
+    sendVidriftCommand({ type: 'vidrift:set', subtitle: value });
+  };
+
+  const vidriftRemoteControls: RemotePlayerControlState | null =
+    selectedProvider.id === 'vidrift'
+      ? {
+          ready: vidriftStateReady,
+          paused: vidriftPaused,
+          muted: vidriftMuted,
+          volume: vidriftVolume,
+          isFullscreen,
+          qualities: vidriftQualities,
+          activeQualityValue: vidriftActiveQuality,
+          subtitles: vidriftSubtitles,
+          activeSubtitleValue: vidriftActiveSubtitle,
+        }
+      : null;
 
   // Keep browseSeason synced to active playback season when switching episodes
   useEffect(() => {
@@ -920,6 +1082,7 @@ export function VideoPlayer({
       <div data-tv-row="watch-actions" className="flex flex-wrap items-center justify-between gap-3 mb-4">
         <div className="flex items-center gap-3 min-w-0">
           <button
+            ref={backBtnRef}
             type="button"
             onClick={onBack}
             className="min-h-[40px] px-3.5 py-2 rounded-lg bg-white/8 hover:bg-white/15 border border-white/10 text-zinc-200 text-xs sm:text-sm font-medium inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
@@ -942,8 +1105,34 @@ export function VideoPlayer({
           )}
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
-          {playerUrl && !playbackError && (
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={() => {
+              const next = toggleRemoteControlMode();
+              if (next === 'mouse' && document.activeElement === iframeRef.current) {
+                iframeRef.current?.blur();
+                setPlayerFrameActive(false);
+                window.MarqueeNative?.setIframeFocused?.(false);
+              }
+            }}
+            aria-pressed={remoteControlMode === 'mouse'}
+            aria-label={`Switch Remote Control Mode (currently ${remoteControlMode === 'mouse' ? 'Mouse Mode' : 'Button Mode'})`}
+            className={`min-h-[40px] px-3.5 py-2 rounded-lg border text-xs sm:text-sm font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+              remoteControlMode === 'mouse'
+                ? 'bg-[#E50914] border-[#E50914] text-white'
+                : 'bg-white/8 hover:bg-white/15 border-white/10 text-zinc-200'
+            }`}
+          >
+            {remoteControlMode === 'mouse' ? (
+              <MousePointer className="w-3.5 h-3.5" />
+            ) : (
+              <Gamepad2 className="w-3.5 h-3.5" />
+            )}
+            <span>{remoteControlMode === 'mouse' ? 'Mouse Mode' : 'Button Mode'}</span>
+          </button>
+
+          {playerUrl && !playbackError && remoteControlMode === 'button' && (
             <button
               ref={controlPlayerBtnRef}
               type="button"
@@ -961,6 +1150,30 @@ export function VideoPlayer({
               <span>{playerFrameActive ? 'Exit Player Focus' : 'Control Player'}</span>
             </button>
           )}
+
+          <button
+            type="button"
+            role="switch"
+            aria-checked={shieldSettings.enabled}
+            aria-label={`Marquee Shield ad blocker (${shieldActive ? 'On' : 'Off'}${
+              shieldActive && shieldStatus.hasCustomException
+                ? `, protection limited for ${selectedProvider.name}`
+                : ''
+            }). Activate to switch.`}
+            onClick={() => updateShieldSettings({ enabled: !shieldSettings.enabled })}
+            className={`min-h-[40px] px-3.5 py-2 rounded-lg border text-xs sm:text-sm font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E50914] ${
+              shieldActive
+                ? 'bg-emerald-500/15 hover:bg-emerald-500/25 border-emerald-500/35 text-emerald-200'
+                : 'bg-red-500/12 hover:bg-red-500/20 border-red-500/35 text-red-200'
+            }`}
+          >
+            {shieldActive ? (
+              <ShieldCheck className="w-3.5 h-3.5 shrink-0 text-emerald-400" />
+            ) : (
+              <ShieldAlert className="w-3.5 h-3.5 shrink-0 text-red-400" />
+            )}
+            <span>{shieldActive ? 'Shield: On' : 'Shield: Off'}</span>
+          </button>
 
           <button
             type="button"
@@ -1018,14 +1231,38 @@ export function VideoPlayer({
             providerServerOptions={selectedProvider.serverOptions}
             activeProviderServer={activeProviderServer}
             providerServerNote={selectedProvider.serverNote}
+            remoteControls={vidriftRemoteControls}
             notice={vidriftNotice}
             onSelectAudio={handleSelectVidriftAudio}
             onSelectSource={handleSelectVidriftSource}
             onSelectServer={handleSelectVidriftServer}
             onSelectProviderServer={handleSelectProviderServer}
+            onRemotePlayPause={handleVidriftPlayPause}
+            onRemoteSeek={handleVidriftSeek}
+            onRemoteToggleMute={handleVidriftToggleMute}
+            onRemoteVolumeStep={handleVidriftVolumeStep}
+            onRemoteToggleFullscreen={handleToggleFullscreen}
+            onSelectQuality={handleSelectVidriftQuality}
+            onSelectSubtitle={handleSelectVidriftSubtitle}
             onDismissNotice={() => setVidriftNotice(null)}
           />
         )}
+
+      {shieldStatus.globalActive && shieldStatus.hasCustomException && (
+        <div
+          role="status"
+          className="mb-3 rounded-lg bg-amber-500/10 border border-amber-500/30 px-3.5 py-2 text-xs text-amber-200 flex items-center gap-2"
+        >
+          <ShieldAlert className="w-4 h-4 shrink-0 text-amber-400" />
+          <span>
+            {shieldStatus.level === 'paused-for-provider'
+              ? `Protection limited for this server: Popup Guard and Ad Filter are excepted for ${selectedProvider.name} in Settings.`
+              : `Protection limited for this server: ${
+                  !shieldStatus.popupGuardActive ? 'Popup Guard' : 'Ad Filter'
+                } is excepted for ${selectedProvider.name} in Settings.`}
+          </span>
+        </div>
+      )}
 
       {!selectedProvider.supportsProgressTracking && (
         <p className="mb-2 text-xs text-zinc-400">
@@ -1034,14 +1271,15 @@ export function VideoPlayer({
       )}
 
       <p className="mb-3 text-xs text-zinc-400">
-        For in-player Play/Pause, Subtitles (CC), and embedded Audio menus, select{' '}
-        <span className="text-zinc-200 font-medium">Control Player</span> with your remote or click inside the video player with a mouse.
+        {selectedProvider.id === 'vidrift'
+          ? 'Use the VidRift Remote bar above with D-pad/OK for Play/Pause, Seek, Volume, Subtitles, Quality, and Audio—or move focus onto the player frame. Press Back on your TV remote to return to Marquee controls.'
+          : 'Remote focus enters the player frame automatically when playback opens. Use your TV remote volume keys for audio level, and press Back to return to Marquee controls or switch providers (VidRift offers full Marquee D-pad playback controls).'}
       </p>
 
       {playerFrameActive && playerUrl && !playbackError && (
         <div className="mb-3 rounded-xl bg-[#E50914]/15 border border-[#E50914]/45 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
           <p className="text-xs sm:text-sm text-zinc-100">
-            Remote focus is inside the {selectedProvider.name} player (Subtitles/CC, Audio &amp; Play/Pause). Press Back to return to Marquee controls.
+            Remote focus is inside the {selectedProvider.name} player frame. Press Back on your Fire TV remote to return to Marquee controls.
           </p>
           <button
             type="button"
@@ -1084,6 +1322,7 @@ export function VideoPlayer({
               {urlResolution.ok && (
                 <button
                   type="button"
+                  data-tv-autofocus="true"
                   onClick={() => {
                     setPlaybackError(null);
                     setPlayerReloadKey((k) => k + 1);
@@ -1108,10 +1347,11 @@ export function VideoPlayer({
                       Try {opt.label}
                     </button>
                   ))}
-              {fallbackProviders.slice(0, 4).map((provider) => (
+              {fallbackProviders.slice(0, 4).map((provider, idx) => (
                 <button
                   key={provider.id}
                   type="button"
+                  data-tv-autofocus={!urlResolution.ok && idx === 0 ? 'true' : undefined}
                   onClick={() => handleSelectProvider(provider.id)}
                   className="min-h-[40px] px-4 py-2 rounded-lg bg-white/10 hover:bg-white/18 border border-white/12 text-white text-xs sm:text-sm font-medium transition-colors cursor-pointer"
                 >
@@ -1124,7 +1364,9 @@ export function VideoPlayer({
           <iframe
             ref={iframeRef}
             key={`${selectedProvider.id}-${playerUrl}-${playerReloadKey}`}
-            tabIndex={playerFrameActive ? 0 : -1}
+            tabIndex={0}
+            data-tv-focusable="true"
+            data-tv-autofocus="true"
             src={playerUrl ?? undefined}
             title={
               title
@@ -1136,7 +1378,22 @@ export function VideoPlayer({
             allow={selectedProvider.embedConfig.allow}
             allowFullScreen={selectedProvider.embedConfig.allowFullScreen}
             referrerPolicy={selectedProvider.embedConfig.referrerPolicy}
-            onLoad={() => setIframeLoaded(true)}
+            onFocus={() => {
+              setPlayerFrameActive(true);
+              window.MarqueeNative?.setIframeFocused?.(true);
+            }}
+            onBlur={() => {
+              window.requestAnimationFrame(() => {
+                if (document.activeElement !== iframeRef.current) {
+                  setPlayerFrameActive(false);
+                  window.MarqueeNative?.setIframeFocused?.(false);
+                }
+              });
+            }}
+            onLoad={() => {
+              setIframeLoaded(true);
+              tryInitialPlayerFocus();
+            }}
             onError={() =>
               setPlaybackError(
                 `${selectedProvider.name} failed to load in the player frame. Choose another source below.`

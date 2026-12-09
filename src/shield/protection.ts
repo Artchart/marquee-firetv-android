@@ -329,13 +329,81 @@ function safePatchMethod<T extends object, K extends keyof T>(
 
 let shieldInstalled = false;
 
+export function isMarqueeShieldInstalled(): boolean {
+  return shieldInstalled;
+}
+
+export interface ProviderShieldStatus {
+  globalActive: boolean;
+  providerId: ProviderId | null;
+  hasCustomException: boolean;
+  popupGuardActive: boolean;
+  adBlockingActive: boolean;
+  level: 'off' | 'active' | 'limited' | 'paused-for-provider';
+}
+
+export function isMarqueeShieldActive(settings: ShieldSettings): boolean {
+  if (!shieldInstalled) return false;
+  return settings.enabled && (settings.popupProtectionEnabled || settings.adBlockingEnabled);
+}
+
+export function getProviderShieldStatus(
+  settings: ShieldSettings,
+  providerId: ProviderId | null
+): ProviderShieldStatus {
+  const globalActive = isMarqueeShieldActive(settings);
+  const effective = resolveEffectiveProviderProtection(settings, providerId);
+
+  if (!globalActive) {
+    return {
+      globalActive: false,
+      providerId,
+      hasCustomException: effective.hasCustomException,
+      popupGuardActive: false,
+      adBlockingActive: false,
+      level: 'off',
+    };
+  }
+
+  if (!effective.popupGuardActive && !effective.adBlockingActive) {
+    return {
+      globalActive: true,
+      providerId,
+      hasCustomException: effective.hasCustomException,
+      popupGuardActive: false,
+      adBlockingActive: false,
+      level: 'paused-for-provider',
+    };
+  }
+
+  if (effective.hasCustomException) {
+    return {
+      globalActive: true,
+      providerId,
+      hasCustomException: true,
+      popupGuardActive: effective.popupGuardActive,
+      adBlockingActive: effective.adBlockingActive,
+      level: 'limited',
+    };
+  }
+
+  return {
+    globalActive: true,
+    providerId,
+    hasCustomException: false,
+    popupGuardActive: effective.popupGuardActive,
+    adBlockingActive: effective.adBlockingActive,
+    level: 'active',
+  };
+}
+
 export function installMarqueeShield(): void {
   if (shieldInstalled || typeof window === 'undefined' || typeof document === 'undefined') {
     return;
   }
-  shieldInstalled = true;
 
-  let lastTrustedGestureAt = 0;
+  try {
+    let lastTrustedGestureAt = 0;
   const popupAttemptTimestamps: number[] = [];
 
   const markGesture = (event: Event) => {
@@ -580,6 +648,11 @@ export function installMarqueeShield(): void {
       return originalInsertBefore.call(this, node, child) as T;
     };
   });
+
+    shieldInstalled = true;
+  } catch {
+    shieldInstalled = false;
+  }
 }
 
 export function getShieldEnvironmentCapabilities(): ShieldEnvironmentCapabilities {
