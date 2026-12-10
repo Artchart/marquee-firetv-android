@@ -52,8 +52,12 @@ function getAllNavigableElements(): HTMLElement[] {
   return nodes.filter(isElementNavigable);
 }
 
+// Header, bottom nav bar and page footer are never a page's starting focus: while a page is
+// still loading its content they would otherwise be the only (and so the "top-most") controls.
 function isInNavChrome(el: HTMLElement): boolean {
-  return Boolean(el.closest('header') || el.closest('[data-tv-bottom-nav="true"]'));
+  return Boolean(
+    el.closest('header') || el.closest('[data-tv-bottom-nav="true"]') || el.closest('footer')
+  );
 }
 
 /**

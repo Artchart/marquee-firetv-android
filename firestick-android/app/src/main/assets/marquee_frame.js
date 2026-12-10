@@ -156,6 +156,17 @@
     '[tabindex]:not([tabindex="-1"])',
     '[onclick]',
   ].join(',');
+  // Volume / mute controls are often plain divs: match them by label or class, unless they are
+  // just a part (icon, fill bar) of a real button or slider
+  const EXTRA_SEL = [
+    '[aria-label*="volume" i]',
+    '[aria-label*="mute" i]',
+    '[title*="volume" i]',
+    '[title*="mute" i]',
+    '[class*="volume" i]',
+    '[class*="mute" i]',
+  ].join(',');
+  const CORE_SEL = SEL;
 
   const isShown = (el) => {
     const r = el.getBoundingClientRect();
@@ -171,8 +182,9 @@
   const candidates = () => {
     const frameArea = innerWidth * innerHeight;
     const list = [];
-    for (const el of document.querySelectorAll(SEL)) {
+    for (const el of document.querySelectorAll(CORE_SEL + ',' + EXTRA_SEL)) {
       if (el.tagName === 'VIDEO' || el.tagName === 'IFRAME') continue;
+      if (!el.matches(CORE_SEL) && el.parentElement && el.parentElement.closest(CORE_SEL)) continue;
       if (el.disabled) continue;
       const r = el.getBoundingClientRect();
       if (r.width * r.height > frameArea * 0.4) continue; // invisible click layers over the video
@@ -244,8 +256,10 @@
   const highlight = (el) => {
     ensureStyle();
     if (current && current !== el) current.classList.remove(HL);
+    if (current && current !== el) pointerAt(current, ['pointerout', 'mouseout', 'pointerleave', 'mouseleave']);
     current = el;
     el.classList.add(HL);
+    pointerAt(el, ['pointerover', 'mouseover', 'pointerenter', 'mouseenter', 'pointermove', 'mousemove']);
     try {
       el.focus({ preventScroll: true });
     } catch (e) {}
@@ -406,6 +420,19 @@
     return true;
   };
 
+  // Keys this script used: their keyup / keypress are swallowed too (many players change
+  // volume or seek on key release, which would otherwise still reach them)
+  const usedKeys = new Set();
+  const swallowRelease = (e) => {
+    const id = e.keyCode || e.key;
+    if (!usedKeys.has(id)) return;
+    if (e.type === 'keyup') usedKeys.delete(id);
+    e.preventDefault();
+    e.stopImmediatePropagation();
+  };
+  window.addEventListener('keyup', swallowRelease, true);
+  window.addEventListener('keypress', swallowRelease, true);
+
   window.addEventListener(
     'keydown',
     (e) => {
@@ -417,6 +444,7 @@
         if (playerChildFrame()) {
           e.preventDefault();
           e.stopImmediatePropagation();
+          usedKeys.add(e.keyCode || e.key);
           postToChild({ __mq: 'key', name, repeat: e.repeat });
           return;
         }
@@ -426,6 +454,7 @@
       if (handleKey(name, e.repeat)) {
         e.preventDefault();
         e.stopImmediatePropagation();
+        usedKeys.add(e.keyCode || e.key);
       }
     },
     true
