@@ -75,7 +75,7 @@ export function SettingsPage({ onBack }: SettingsPageProps) {
     setRulesetDraft('');
     setRulesetFeedback({
       type: 'success',
-      message: 'Restored built-in Marquee Shield ruleset.',
+      message: 'Restored built-in ROCKY Shield ruleset.',
     });
   };
 
@@ -101,7 +101,7 @@ export function SettingsPage({ onBack }: SettingsPageProps) {
         <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
           <div>
             <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-white tracking-tight">
-              Settings · Marquee Shield
+              Settings · ROCKY Shield
             </h1>
             <p className="mt-2 text-sm sm:text-base text-zinc-400 max-w-2xl leading-relaxed">
               Centralized popup, redirect, and ad-domain protection designed to keep video streams,
@@ -234,10 +234,10 @@ export function SettingsPage({ onBack }: SettingsPageProps) {
             </div>
             <div>
               <h2 className="font-display text-lg sm:text-xl font-bold text-white">
-                Marquee Shield Protection
+                ROCKY Shield Protection
               </h2>
               <p className="mt-1 text-sm text-zinc-400 leading-relaxed">
-                Protects Marquee from unwanted popups, unsafe redirects, and known ad or tracker
+                Protects ROCKY from unwanted popups, unsafe redirects, and known ad or tracker
                 endpoints without breaking video playback.
               </p>
             </div>
@@ -428,7 +428,7 @@ export function SettingsPage({ onBack }: SettingsPageProps) {
               <code className="text-zinc-200">sourceName</code>, and domain arrays (
               <code className="text-zinc-200">adDomains</code>,{' '}
               <code className="text-zinc-200">trackerDomains</code>,{' '}
-              <code className="text-zinc-200">popupDomains</code>). Any entry targeting Marquee
+              <code className="text-zinc-200">popupDomains</code>). Any entry targeting ROCKY
               providers, TMDB, or media CDNs is automatically rejected.
             </p>
             <textarea
@@ -477,7 +477,7 @@ export function SettingsPage({ onBack }: SettingsPageProps) {
             </h2>
             <p className="mt-1 text-xs sm:text-sm text-zinc-400">
               Adjust popup or ad-filter protection for a single playback provider without turning
-              off Marquee Shield globally.
+              off ROCKY Shield globally.
             </p>
           </div>
           {customExceptionCount > 0 && (
@@ -582,15 +582,15 @@ export function SettingsPage({ onBack }: SettingsPageProps) {
               Protection Scope ({envCapabilities.runtime === 'android-webview' ? 'Android / Fire TV WebView' : 'Web Browser'})
             </h2>
             <p>
-              Marquee Shield filters top-level popups, repeated popup bursts, unsafe redirects
+              ROCKY Shield filters top-level popups, repeated popup bursts, unsafe redirects
               (such as <code className="text-zinc-300">intent://</code> and{' '}
               <code className="text-zinc-300">javascript:</code> links), and ad/tracker requests in
-              Marquee&apos;s application frame.
+              ROCKY&apos;s application frame.
             </p>
             <p>
               Due to browser Same-Origin isolation, standard web browsers do not allow parent-page
               JavaScript to intercept network requests or <code className="text-zinc-300">window.open</code>{' '}
-              calls executed inside third-party cross-origin player iframes. On the Marquee Android
+              calls executed inside third-party cross-origin player iframes. On the ROCKY Android
               and Fire TV app, native WebView controls additionally block iframe popups and
               off-origin top-frame navigation.
             </p>

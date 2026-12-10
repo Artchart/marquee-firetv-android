@@ -1782,7 +1782,7 @@ export function VideoPlayer({
             type="button"
             role="switch"
             aria-checked={shieldSettings.enabled}
-            aria-label={`Marquee Shield ad blocker (${shieldActive ? 'On' : 'Off'}${
+            aria-label={`ROCKY Shield ad blocker (${shieldActive ? 'On' : 'Off'}${
               shieldActive && shieldStatus.hasCustomException
                 ? `, protection limited for ${selectedProvider.name}`
                 : ''
@@ -1906,7 +1906,7 @@ export function VideoPlayer({
       {playerFrameActive && playerUrl && !playbackError && (
         <div className="mb-3 rounded-xl bg-[#E50914]/15 border border-[#E50914]/45 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
           <p className="text-xs sm:text-sm text-zinc-100">
-            Remote focus is inside the {selectedProvider.name} player frame. Press Back on your Fire TV remote to return to Marquee controls.
+            Remote focus is inside the {selectedProvider.name} player frame. Press Back on your Fire TV remote to return to ROCKY controls.
           </p>
           <button
             type="button"

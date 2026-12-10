@@ -162,7 +162,7 @@ export function Footer({ onNavigate }: { onNavigate: (route: AppRoute) => void }
     <footer className="mt-16 border-t border-white/8 bg-[#08080A] pb-20 md:pb-10">
       <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 py-10 flex flex-col md:flex-row md:items-center justify-between gap-6">
         <div>
-          <span className="font-display text-base font-extrabold tracking-tight text-white">MARQUEE</span>
+          <span className="font-display text-base font-extrabold tracking-tight text-white">ROCKY</span>
           <p className="mt-2 text-xs text-zinc-500 max-w-md leading-relaxed">
             This product uses the TMDB API but is not endorsed or certified by TMDB. Video playback is provided via embedded VidLink Pro streams.
           </p>

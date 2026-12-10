@@ -343,7 +343,7 @@ export function TVDetails({
                   type="button"
                   role="switch"
                   aria-checked={shieldSettings.enabled}
-                  aria-label={`Marquee Shield ad blocker (${shieldActive ? 'On' : 'Off'}). Activate to switch.`}
+                  aria-label={`ROCKY Shield ad blocker (${shieldActive ? 'On' : 'Off'}). Activate to switch.`}
                   onClick={() => updateShieldSettings({ enabled: !shieldSettings.enabled })}
                   className={`min-h-[44px] px-4 py-2.5 rounded-lg border text-sm font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white ${
                     shieldActive

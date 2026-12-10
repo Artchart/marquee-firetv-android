@@ -44,7 +44,7 @@ export function Navbar({ route, onNavigate, scrolled }: NavbarProps) {
           onClick={() => onNavigate({ view: 'home' })}
           className="tv-navbar-brand font-display text-lg md:text-xl font-extrabold tracking-tight text-white hover:text-zinc-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E50914] rounded-sm"
         >
-          MARQUEE
+          ROCKY
         </button>
 
         {/* Zone 2: Desktop Navigation Links */}
@@ -104,16 +104,16 @@ export function Navbar({ route, onNavigate, scrolled }: NavbarProps) {
             title={
               shieldActive
                 ? hasLimitedServer
-                  ? 'Marquee Shield: ON (Protection limited for this server)'
-                  : 'Marquee Shield: ON'
-                : 'Marquee Shield: OFF'
+                  ? 'ROCKY Shield: ON (Protection limited for this server)'
+                  : 'ROCKY Shield: ON'
+                : 'ROCKY Shield: OFF'
             }
             aria-label={
               shieldActive
                 ? hasLimitedServer
-                  ? 'Marquee Shield is ON. Protection is limited for this server. Open Shield Settings.'
-                  : 'Marquee Shield is ON. Open Shield Settings.'
-                : 'Marquee Shield is OFF. Open Shield Settings.'
+                  ? 'ROCKY Shield is ON. Protection is limited for this server. Open Shield Settings.'
+                  : 'ROCKY Shield is ON. Open Shield Settings.'
+                : 'ROCKY Shield is OFF. Open Shield Settings.'
             }
             className={`tv-navbar-action min-h-[40px] min-w-[40px] px-2.5 rounded-lg inline-flex items-center justify-center transition-colors duration-150 shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E50914] ${
               shieldActive
