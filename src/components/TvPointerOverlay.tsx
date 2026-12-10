@@ -378,33 +378,19 @@ export function TvPointerOverlay() {
         }}
         className="fixed top-0 left-0 will-change-transform"
       >
-        {(clicking || hoverClickable) && (
-          <span
-            className={`absolute -top-3 -left-3 w-6 h-6 rounded-full border-2 transition-transform duration-150 ${
-              clicking
-                ? 'border-[#E50914] bg-[#E50914]/25 scale-125'
-                : 'border-white/75 bg-white/10 scale-100'
-            }`}
-          />
-        )}
-
-        <svg
-          width="28"
-          height="28"
-          viewBox="0 0 28 28"
-          fill="none"
-          className={`drop-shadow-[0_2px_6px_rgba(0,0,0,0.9)] transition-transform duration-100 ${
-            clicking ? 'scale-90' : 'scale-100'
+        {/* Circle cursor centred on the click point (TV-remote friendly, no arrow) */}
+        <span
+          className={`absolute -top-4 -left-4 w-8 h-8 rounded-full border-[3px] shadow-[0_0_0_2px_rgba(8,8,10,0.85),0_2px_10px_rgba(0,0,0,0.8)] transition-all duration-150 ${
+            clicking
+              ? 'border-[#E50914] bg-[#E50914]/40 scale-75'
+              : hoverClickable
+                ? 'border-[#E50914] bg-white/25 scale-110'
+                : hoverIframe
+                  ? 'border-[#FCA5A5] bg-white/15 scale-100'
+                  : 'border-white bg-white/15 scale-100'
           }`}
-        >
-          <path
-            d="M3 2L3 22L8.8 16.5L13 25L16.2 23.5L12 15L19.5 14.5L3 2Z"
-            fill={hoverIframe ? '#FCA5A5' : '#FFFFFF'}
-            stroke={hoverClickable ? '#E50914' : '#08080A'}
-            strokeWidth="2"
-            strokeLinejoin="round"
-          />
-        </svg>
+        />
+        <span className="absolute -top-1 -left-1 w-2 h-2 rounded-full bg-white shadow-[0_0_0_1.5px_rgba(8,8,10,0.9)]" />
       </div>
     </div>
   );

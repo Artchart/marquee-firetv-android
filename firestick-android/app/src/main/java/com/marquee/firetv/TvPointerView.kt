@@ -4,12 +4,15 @@ import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
-import android.graphics.Path
 import android.os.Handler
 import android.os.Looper
 import android.util.AttributeSet
 import android.view.View
 
+/**
+ * Remote-controlled "mouse" pointer drawn as a circle centred on the click point,
+ * which reads better from the couch than a desktop arrow.
+ */
 class TvPointerView @JvmOverloads constructor(
     context: Context,
     attrs: AttributeSet? = null,
@@ -30,29 +33,46 @@ class TvPointerView @JvmOverloads constructor(
         invalidate()
     }
 
-    private val arrowPath = Path()
+    private val ringRadius = 15f * density
+    private val dotRadius = 3.5f * density
 
-    private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    // Dark halo keeps the white ring visible on bright video frames
+    private val haloPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xD908080A.toInt()
+        style = Paint.Style.STROKE
+        strokeWidth = 6f * density
+    }
+
+    private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.WHITE
+        style = Paint.Style.STROKE
+        strokeWidth = 3f * density
+    }
+
+    private val innerFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0x33FFFFFF
+        style = Paint.Style.FILL
+    }
+
+    private val dotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE
         style = Paint.Style.FILL
     }
 
-    private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFF08080A.toInt()
+    private val dotOutlinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0xE608080A.toInt()
         style = Paint.Style.STROKE
-        strokeWidth = 2.2f * density
-        strokeJoin = Paint.Join.ROUND
-        strokeCap = Paint.Cap.ROUND
+        strokeWidth = 1.5f * density
     }
 
-    private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val clickRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = 0xFFE50914.toInt()
         style = Paint.Style.STROKE
-        strokeWidth = 2.5f * density
+        strokeWidth = 3f * density
     }
 
-    private val ringFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0x40E50914
+    private val clickFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = 0x66E50914
         style = Paint.Style.FILL
     }
 
@@ -105,23 +125,17 @@ class TvPointerView @JvmOverloads constructor(
         ensureInitialized()
 
         if (clickFeedbackActive) {
-            val radius = 14f * density
-            canvas.drawCircle(pointerX, pointerY, radius, ringFillPaint)
-            canvas.drawCircle(pointerX, pointerY, radius, ringPaint)
+            val r = ringRadius * 0.8f
+            canvas.drawCircle(pointerX, pointerY, r, haloPaint)
+            canvas.drawCircle(pointerX, pointerY, r, clickFillPaint)
+            canvas.drawCircle(pointerX, pointerY, r, clickRingPaint)
+        } else {
+            canvas.drawCircle(pointerX, pointerY, ringRadius, haloPaint)
+            canvas.drawCircle(pointerX, pointerY, ringRadius, innerFillPaint)
+            canvas.drawCircle(pointerX, pointerY, ringRadius, ringPaint)
         }
 
-        val scale = density
-        arrowPath.reset()
-        arrowPath.moveTo(pointerX, pointerY)
-        arrowPath.lineTo(pointerX, pointerY + 21f * scale)
-        arrowPath.lineTo(pointerX + 5.8f * scale, pointerY + 15.5f * scale)
-        arrowPath.lineTo(pointerX + 10.2f * scale, pointerY + 24f * scale)
-        arrowPath.lineTo(pointerX + 13.5f * scale, pointerY + 22.4f * scale)
-        arrowPath.lineTo(pointerX + 9.2f * scale, pointerY + 14f * scale)
-        arrowPath.lineTo(pointerX + 16.5f * scale, pointerY + 13.5f * scale)
-        arrowPath.close()
-
-        canvas.drawPath(arrowPath, fillPaint)
-        canvas.drawPath(arrowPath, strokePaint)
+        canvas.drawCircle(pointerX, pointerY, dotRadius, dotPaint)
+        canvas.drawCircle(pointerX, pointerY, dotRadius, dotOutlinePaint)
     }
 }

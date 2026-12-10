@@ -55,6 +55,7 @@ import {
 } from './PlayerSourceVariants';
 import { ProviderSelector } from './ProviderSelector';
 import { SeasonSelector } from './SeasonSelector';
+import { TvPlayerOverlay } from './TvPlayerOverlay';
 
 const PREFERRED_PROVIDER_STORAGE_KEY = 'marquee_preferred_provider_v1';
 
@@ -163,6 +164,8 @@ export function VideoPlayer({
   const [vidriftSubtitles, setVidriftSubtitles] = useState<PlayerTrackOption[]>([]);
   const [vidriftActiveSubtitle, setVidriftActiveSubtitle] = useState<string | number | null>(null);
   const [vidriftNotice, setVidriftNotice] = useState<string | null>(null);
+  const [vidriftCurrentTime, setVidriftCurrentTime] = useState(0);
+  const [vidriftDuration, setVidriftDuration] = useState(0);
 
   const [serverByProvider, setServerByProvider] = useState<Partial<Record<ProviderId, string>>>(
     {}
@@ -173,6 +176,7 @@ export function VideoPlayer({
   const controlPlayerBtnRef = useRef<HTMLButtonElement>(null);
   const backBtnRef = useRef<HTMLButtonElement>(null);
   const errorActionsRef = useRef<HTMLDivElement>(null);
+  const overlayPrimaryRef = useRef<HTMLButtonElement>(null);
   const hasAutoFocusedPlayerRef = useRef<string | null>(null);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [playerFrameActive, setPlayerFrameActive] = useState(false);
@@ -430,6 +434,8 @@ export function VideoPlayer({
     setVidriftSubtitles([]);
     setVidriftActiveSubtitle(null);
     setVidriftNotice(null);
+    setVidriftCurrentTime(0);
+    setVidriftDuration(0);
     setVidriftDiscovering(selectedProvider.id === 'vidrift');
   }, [playerUrl, playerReloadKey, selectedProvider.id]);
 
@@ -560,6 +566,10 @@ export function VideoPlayer({
         const duration = typeof msg.duration === 'number' ? msg.duration : null;
         if (currentTime !== null) {
           lastPlaybackTimeRef.current = currentTime;
+          setVidriftCurrentTime(currentTime);
+        }
+        if (duration !== null && duration > 0) {
+          setVidriftDuration(duration);
         }
         if (currentTime !== null && duration !== null && duration > 0) {
           onRecordProviderProgress({
@@ -610,6 +620,12 @@ export function VideoPlayer({
         const duration = typeof msg.duration === 'number' ? msg.duration : null;
         if (currentTime !== null && currentTime > 0) {
           lastPlaybackTimeRef.current = currentTime;
+        }
+        if (currentTime !== null) {
+          setVidriftCurrentTime(currentTime);
+        }
+        if (duration !== null && duration > 0) {
+          setVidriftDuration(duration);
         }
         if (currentTime !== null && duration !== null && duration > 0) {
           onRecordProviderProgress({
@@ -747,10 +763,14 @@ export function VideoPlayer({
     sendVidriftCommand({ type: vidriftPaused ? 'vidrift:play' : 'vidrift:pause' });
   };
 
-  const handleVidriftSeek = (seconds: number) => {
-    setVidriftNotice(null);
-    sendVidriftCommand({ type: 'vidrift:skip', seconds });
-  };
+  const handleVidriftSeek = useCallback(
+    (seconds: number) => {
+      setVidriftNotice(null);
+      setVidriftCurrentTime((t) => Math.max(0, t + seconds));
+      sendVidriftCommand({ type: 'vidrift:skip', seconds });
+    },
+    [sendVidriftCommand]
+  );
 
   const handleVidriftToggleMute = () => {
     setVidriftNotice(null);
@@ -794,6 +814,61 @@ export function VideoPlayer({
           activeSubtitleValue: vidriftActiveSubtitle,
         }
       : null;
+
+  const tvOverlayActive = Boolean(
+    selectedProvider.id === 'vidrift' &&
+      vidriftStateReady &&
+      vidriftRemoteControls &&
+      playerUrl &&
+      !playbackError
+  );
+
+  // Button Mode: once VidRift exposes its control API, move remote focus from the iframe
+  // to the on-video overlay so D-pad keys drive playback. Fall back to iframe focus otherwise.
+  useEffect(() => {
+    if (selectedProvider.id !== 'vidrift' || !iframeLoaded || playbackError) return;
+    if (!vidriftStateReady) {
+      if (!vidriftDiscovering) tryInitialPlayerFocus();
+      return;
+    }
+    if (remoteControlMode !== 'button') return;
+    if (hasAutoFocusedPlayerRef.current === playbackFocusKey) return;
+    const isTvNav =
+      document.documentElement.getAttribute('data-tv-nav') === 'true' ||
+      window.__MARQUEE_IS_TV__ === true;
+    if (!isTvNav) return;
+    const active = document.activeElement;
+    if (active && active !== document.body && active !== iframeRef.current) return;
+
+    hasAutoFocusedPlayerRef.current = playbackFocusKey;
+    if (active === iframeRef.current) iframeRef.current?.blur();
+    setPlayerFrameActive(false);
+    window.MarqueeNative?.setIframeFocused?.(false);
+    window.requestAnimationFrame(() => {
+      overlayPrimaryRef.current?.focus({ preventScroll: true });
+      playerContainerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    });
+  }, [
+    selectedProvider.id,
+    iframeLoaded,
+    playbackError,
+    vidriftStateReady,
+    vidriftDiscovering,
+    remoteControlMode,
+    playbackFocusKey,
+    tryInitialPlayerFocus,
+  ]);
+
+  // Entering/leaving fullscreen: keep remote focus on the overlay's Play/Pause button
+  const prevFullscreenRef = useRef(isFullscreen);
+  useEffect(() => {
+    if (prevFullscreenRef.current === isFullscreen) return;
+    prevFullscreenRef.current = isFullscreen;
+    if (!tvOverlayActive || remoteControlMode !== 'button') return;
+    window.requestAnimationFrame(() => {
+      overlayPrimaryRef.current?.focus({ preventScroll: true });
+    });
+  }, [isFullscreen, tvOverlayActive, remoteControlMode]);
 
   // Keep browseSeason synced to active playback season when switching episodes
   useEffect(() => {
@@ -1272,7 +1347,7 @@ export function VideoPlayer({
 
       <p className="mb-3 text-xs text-zinc-400">
         {selectedProvider.id === 'vidrift'
-          ? 'Use the VidRift Remote bar above with D-pad/OK for Play/Pause, Seek, Volume, Subtitles, Quality, and Audio—or move focus onto the player frame. Press Back on your TV remote to return to Marquee controls.'
+          ? 'Remote: OK = Play/Pause, Left/Right = skip 10s (hold to skip faster), Up = seek bar. The on-video controls hide while playing—press any button to bring them back. Choose "Player" to control the VidRift player directly; Back returns here.'
           : 'Remote focus enters the player frame automatically when playback opens. Use your TV remote volume keys for audio level, and press Back to return to Marquee controls or switch providers (VidRift offers full Marquee D-pad playback controls).'}
       </p>
 
@@ -1364,9 +1439,9 @@ export function VideoPlayer({
           <iframe
             ref={iframeRef}
             key={`${selectedProvider.id}-${playerUrl}-${playerReloadKey}`}
-            tabIndex={0}
-            data-tv-focusable="true"
-            data-tv-autofocus="true"
+            tabIndex={tvOverlayActive ? -1 : 0}
+            data-tv-focusable={tvOverlayActive ? undefined : 'true'}
+            data-tv-autofocus={tvOverlayActive ? undefined : 'true'}
             src={playerUrl ?? undefined}
             title={
               title
@@ -1392,7 +1467,8 @@ export function VideoPlayer({
             }}
             onLoad={() => {
               setIframeLoaded(true);
-              tryInitialPlayerFocus();
+              // VidRift gets the on-video remote overlay instead (see effect above)
+              if (selectedProvider.id !== 'vidrift') tryInitialPlayerFocus();
             }}
             onError={() =>
               setPlaybackError(
@@ -1400,6 +1476,34 @@ export function VideoPlayer({
               )
             }
             className="w-full h-full border-0"
+          />
+        )}
+
+        {tvOverlayActive && vidriftRemoteControls && !playerFrameActive && (
+          <TvPlayerOverlay
+            title={title ?? selectedProvider.name}
+            subtitle={
+              mode === 'tv'
+                ? `S${season} · E${episode}${currentEpisodeInfo?.name ? ` — ${currentEpisodeInfo.name}` : ''}`
+                : undefined
+            }
+            controls={vidriftRemoteControls}
+            audios={vidriftAudios}
+            activeAudioValue={vidriftActiveAudio}
+            currentTime={vidriftCurrentTime}
+            duration={vidriftDuration}
+            notice={vidriftNotice}
+            inputMode={remoteControlMode}
+            primaryButtonRef={overlayPrimaryRef}
+            onPlayPause={handleVidriftPlayPause}
+            onSeek={handleVidriftSeek}
+            onToggleMute={handleVidriftToggleMute}
+            onToggleFullscreen={handleToggleFullscreen}
+            onSelectSubtitle={handleSelectVidriftSubtitle}
+            onSelectQuality={handleSelectVidriftQuality}
+            onSelectAudio={handleSelectVidriftAudio}
+            onOpenPlayerFrame={enterPlayerFrameControl}
+            onDismissNotice={() => setVidriftNotice(null)}
           />
         )}
       </div>
