@@ -16,6 +16,7 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import { formatLanguageName } from '../constants/languages';
 import {
   DEFAULT_PROVIDER_ID,
@@ -38,6 +39,7 @@ import {
   useMarqueeShield,
 } from '../shield/storage';
 import { useRemoteControlMode } from '../utils/remoteControlMode';
+import { isTvEnvironment } from '../utils/tvEnvironment';
 import type {
   EpisodeItem,
   EpisodeProgressEntry,
@@ -56,6 +58,7 @@ import {
 import { ProviderSelector } from './ProviderSelector';
 import { SeasonSelector } from './SeasonSelector';
 import { TvPlayerOverlay } from './TvPlayerOverlay';
+import { TvWatchMenu, type TvMenuItem } from './TvWatchMenu';
 
 const PREFERRED_PROVIDER_STORAGE_KEY = 'marquee_preferred_provider_v1';
 
@@ -323,6 +326,28 @@ export function VideoPlayer({
     });
   }, [playerUrl, playbackError, playbackFocusKey, remoteControlMode]);
 
+  // Fire TV / Android TV: full-screen "TV Watch Mode" (video fills the screen, remote lives in
+  // the video, Back opens a side menu). Phones and browsers keep the regular page layout.
+  const tvWatchMode = useMemo(() => isTvEnvironment(), []);
+  const [tvMenuOpen, setTvMenuOpen] = useState(false);
+
+  const openTvMenu = useCallback(() => {
+    iframeRef.current?.blur();
+    setPlayerFrameActive(false);
+    window.MarqueeNative?.setIframeFocused?.(false);
+    setTvMenuOpen(true);
+  }, []);
+
+  const closeTvMenu = useCallback(
+    (resume: boolean) => {
+      setTvMenuOpen(false);
+      if (resume) {
+        window.requestAnimationFrame(() => enterPlayerFrameControl());
+      }
+    },
+    [enterPlayerFrameControl]
+  );
+
   useEffect(() => {
     window.MarqueeNative?.setIframeFocused?.(playerFrameActive);
     return () => {
@@ -332,12 +357,26 @@ export function VideoPlayer({
 
   useEffect(() => {
     const handleBeforeBack = (e: Event) => {
+      if (tvWatchMode) {
+        // Menu open: it handles submenu Back itself; on its top level Back leaves the player
+        if (tvMenuOpen || e.defaultPrevented) return;
+        if (playerFrameActive || document.activeElement === iframeRef.current) {
+          e.preventDefault();
+          openTvMenu();
+        }
+        return;
+      }
       if (playerFrameActive || document.activeElement === iframeRef.current) {
         e.preventDefault();
         exitPlayerFrameControl();
       }
     };
     const handleNativeExit = () => {
+      if (tvWatchMode) {
+        // Native Back pressed while the remote was in the video
+        if (!tvMenuOpen) openTvMenu();
+        return;
+      }
       if (playerFrameActive || document.activeElement === iframeRef.current) {
         exitPlayerFrameControl();
       }
@@ -376,6 +415,9 @@ export function VideoPlayer({
       window.removeEventListener('marquee:media-action', handleMediaAction);
     };
   }, [
+    tvWatchMode,
+    tvMenuOpen,
+    openTvMenu,
     playerFrameActive,
     playerUrl,
     playbackError,
@@ -868,6 +910,44 @@ export function VideoPlayer({
   const tvBarControls = vidriftBarActive ? vidriftRemoteControls : bridgeRemoteControls;
   const tvOverlayActive = Boolean(tvBarControls && playerUrl && !playbackError);
 
+  // TV Watch Mode: hide the app page behind the full-screen player (also from D-pad navigation)
+  useEffect(() => {
+    if (!tvWatchMode) return;
+    const root = document.getElementById('root');
+    const html = document.documentElement;
+    const prevOverflow = html.style.overflow;
+    root?.setAttribute('aria-hidden', 'true');
+    html.style.overflow = 'hidden';
+    return () => {
+      root?.removeAttribute('aria-hidden');
+      html.style.overflow = prevOverflow;
+    };
+  }, [tvWatchMode]);
+
+  // Close the menu when the title / episode changes
+  useEffect(() => {
+    setTvMenuOpen(false);
+  }, [mode, tmdbId, season, episode]);
+
+  // TV Watch Mode, menu closed, remote not in the video yet: any D-pad / OK press puts it there
+  useEffect(() => {
+    if (!tvWatchMode || tvMenuOpen || remoteControlMode !== 'button') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!playerUrl || playbackError) return;
+      if (document.activeElement === iframeRef.current) return;
+      const k = e.keyCode;
+      const isNavOrOk =
+        /^(Arrow(Up|Down|Left|Right)|Enter|NumpadEnter|Select)$/.test(e.key) ||
+        [13, 19, 20, 21, 22, 23, 37, 38, 39, 40, 66].includes(k);
+      if (!isNavOrOk) return;
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      enterPlayerFrameControl();
+    };
+    window.addEventListener('keydown', onKeyDown, true);
+    return () => window.removeEventListener('keydown', onKeyDown, true);
+  }, [tvWatchMode, tvMenuOpen, remoteControlMode, playerUrl, playbackError, enterPlayerFrameControl]);
+
   // Entering/leaving fullscreen: keep remote focus on the overlay's Play/Pause button
   const prevFullscreenRef = useRef(isFullscreen);
   useEffect(() => {
@@ -1160,6 +1240,344 @@ export function VideoPlayer({
   const voteAverage = mode === 'movie' ? movieData?.voteAverage ?? 0 : tvData?.voteAverage ?? 0;
   const saved = isInWatchlist(tmdbId, mode);
 
+  const playerSurface = (
+    <>
+    {playerUrl && !iframeLoaded && !playbackError && (
+      <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#0B0B0F] text-zinc-300 z-10 pointer-events-none">
+        <Loader2 className="w-8 h-8 text-[#E50914] animate-spin mb-3" />
+        <p className="text-sm font-medium">Loading {selectedProvider.name} player...</p>
+      </div>
+    )}
+
+    {!urlResolution.ok || playbackError ? (
+      <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center bg-[#0D0D12] z-20">
+        <AlertTriangle className="w-9 h-9 text-[#E50914] mb-3" />
+        <h2 className="font-display text-lg font-bold text-white">
+          {selectedProvider.name} could not load this stream
+        </h2>
+        <p className="mt-1.5 text-sm text-zinc-400 max-w-lg">
+          {!urlResolution.ok ? urlResolution.error : playbackError}
+        </p>
+        <div
+          ref={errorActionsRef}
+          data-tv-row="player-error-actions"
+          className="mt-5 flex flex-wrap items-center justify-center gap-2.5"
+        >
+          {urlResolution.ok && (
+            <button
+              type="button"
+              data-tv-autofocus="true"
+              onClick={() => {
+                setPlaybackError(null);
+                setPlayerReloadKey((k) => k + 1);
+              }}
+              className="min-h-[40px] px-4 py-2 rounded-lg bg-[#E50914] hover:bg-[#F40A17] text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2 cursor-pointer"
+            >
+              <RotateCcw className="w-4 h-4" />
+              <span>Retry {selectedProvider.name}</span>
+            </button>
+          )}
+          {selectedProvider.serverOptions &&
+            selectedProvider.serverOptions
+              .filter((opt) => opt.value !== activeProviderServer)
+              .slice(0, 3)
+              .map((opt) => (
+                <button
+                  key={`err-srv-${opt.value}`}
+                  type="button"
+                  onClick={() => handleSelectProviderServer(opt.value)}
+                  className="min-h-[40px] px-4 py-2 rounded-lg bg-white/12 hover:bg-white/20 border border-white/15 text-white text-xs sm:text-sm font-medium transition-colors cursor-pointer"
+                >
+                  Try {opt.label}
+                </button>
+              ))}
+          {fallbackProviders.slice(0, 4).map((provider, idx) => (
+            <button
+              key={provider.id}
+              type="button"
+              data-tv-autofocus={!urlResolution.ok && idx === 0 ? 'true' : undefined}
+              onClick={() => handleSelectProvider(provider.id)}
+              className="min-h-[40px] px-4 py-2 rounded-lg bg-white/10 hover:bg-white/18 border border-white/12 text-white text-xs sm:text-sm font-medium transition-colors cursor-pointer"
+            >
+              Switch to {provider.name}
+            </button>
+          ))}
+        </div>
+      </div>
+    ) : (
+      <iframe
+        ref={iframeRef}
+        key={`${selectedProvider.id}-${playerUrl}-${playerReloadKey}`}
+        tabIndex={0}
+        data-tv-focusable="true"
+        data-tv-autofocus="true"
+        src={playerUrl ?? undefined}
+        title={
+          title
+            ? mode === 'tv'
+              ? `${title} Season ${season} Episode ${episode} (${selectedProvider.name})`
+              : `${title} (${selectedProvider.name})`
+            : `${selectedProvider.name} Video Player`
+        }
+        allow={selectedProvider.embedConfig.allow}
+        allowFullScreen={selectedProvider.embedConfig.allowFullScreen}
+        referrerPolicy={selectedProvider.embedConfig.referrerPolicy}
+        onFocus={() => {
+          setPlayerFrameActive(true);
+          window.MarqueeNative?.setIframeFocused?.(true);
+        }}
+        onBlur={() => {
+          window.requestAnimationFrame(() => {
+            if (document.activeElement !== iframeRef.current) {
+              setPlayerFrameActive(false);
+              window.MarqueeNative?.setIframeFocused?.(false);
+            }
+          });
+        }}
+        onLoad={() => {
+          setIframeLoaded(true);
+          tryInitialPlayerFocus();
+        }}
+        onError={() =>
+          setPlaybackError(
+            `${selectedProvider.name} failed to load in the player frame. Choose another source below.`
+          )
+        }
+        className="w-full h-full border-0"
+      />
+    )}
+
+    </>
+  );
+
+  if (tvWatchMode) {
+    const usableVidriftServers = vidriftServers.filter((srv) => srv.state !== 'failed');
+    const trackItems = (
+      prefix: string,
+      options: PlayerTrackOption[],
+      active: string | number | null,
+      onPick: (value: string | number) => void
+    ): TvMenuItem[] =>
+      options.map((opt) => ({
+        id: `${prefix}-${String(opt.value)}`,
+        label: opt.label,
+        checked: active !== null && String(active) === String(opt.value),
+        onSelect: (menu) => {
+          onPick(opt.value);
+          menu.close(true);
+        },
+      }));
+    const labelOf = (options: PlayerTrackOption[], active: string | number | null) =>
+      options.find((o) => active !== null && String(o.value) === String(active))?.label;
+
+    const menuItems: TvMenuItem[] = [
+      { id: 'resume', label: 'Resume', onSelect: (menu) => menu.close(true) },
+    ];
+
+    if (mode === 'tv') {
+      if (episodeNavState.hasNext) {
+        menuItems.push({
+          id: 'next',
+          label: episodeNavState.nextLabel,
+          onSelect: (menu) => {
+            menu.close(false);
+            void handleNextEpisode();
+          },
+        });
+      }
+      if (episodeNavState.hasPrev) {
+        menuItems.push({
+          id: 'prev',
+          label: episodeNavState.prevLabel,
+          onSelect: (menu) => {
+            menu.close(false);
+            void handlePrevEpisode();
+          },
+        });
+      }
+      menuItems.push({
+        id: 'episodes',
+        label: 'Episodes',
+        detail: `Season ${browseSeason}`,
+        loading: browseSeasonLoading,
+        children: (browseSeasonData?.episodes ?? []).map((ep) => ({
+          id: `ep-${ep.episodeNumber}`,
+          label: `${ep.episodeNumber}. ${ep.name}`,
+          checked: browseSeason === season && ep.episodeNumber === episode,
+          onSelect: (menu) => {
+            menu.close(false);
+            onSwitchEpisode(tmdbId, browseSeason, ep.episodeNumber);
+          },
+        })),
+      });
+      if (orderedRegularSeasons.length > 1) {
+        menuItems.push({
+          id: 'seasons',
+          label: 'Seasons',
+          detail: `Season ${browseSeason}`,
+          children: orderedRegularSeasons.map((s) => ({
+            id: `season-${s.seasonNumber}`,
+            label: s.name || `Season ${s.seasonNumber}`,
+            checked: s.seasonNumber === browseSeason,
+            onSelect: (menu) => {
+              setBrowseSeason(s.seasonNumber);
+              menu.goTo(['episodes']);
+            },
+          })),
+        });
+      }
+    }
+
+    menuItems.push({
+      id: 'source',
+      label: 'Source',
+      detail: selectedProvider.name,
+      children: enabledProviders.map((provider) => ({
+        id: `provider-${provider.id}`,
+        label: provider.name,
+        checked: provider.id === selectedProvider.id,
+        onSelect: (menu) => {
+          menu.close(false);
+          hasAutoFocusedPlayerRef.current = null;
+          handleSelectProvider(provider.id);
+        },
+      })),
+    });
+
+    if (selectedProvider.serverOptions && selectedProvider.serverOptions.length > 1) {
+      menuItems.push({
+        id: 'server',
+        label: 'Server',
+        detail: selectedProvider.serverOptions.find((o) => o.value === activeProviderServer)?.label,
+        children: selectedProvider.serverOptions.map((opt) => ({
+          id: `server-${opt.value}`,
+          label: opt.label,
+          checked: opt.value === activeProviderServer,
+          onSelect: (menu) => {
+            menu.close(false);
+            hasAutoFocusedPlayerRef.current = null;
+            handleSelectProviderServer(opt.value);
+          },
+        })),
+      });
+    }
+
+    if (selectedProvider.id === 'vidrift') {
+      if (vidriftSubtitles.length > 1) {
+        menuItems.push({
+          id: 'subtitles',
+          label: 'Subtitles',
+          detail: labelOf(vidriftSubtitles, vidriftActiveSubtitle) ?? 'Off',
+          children: trackItems('sub', vidriftSubtitles, vidriftActiveSubtitle, handleSelectVidriftSubtitle),
+        });
+      }
+      if (vidriftAudios.length > 1) {
+        menuItems.push({
+          id: 'audio',
+          label: 'Audio',
+          detail: labelOf(vidriftAudios, vidriftActiveAudio),
+          children: trackItems('audio', vidriftAudios, vidriftActiveAudio, handleSelectVidriftAudio),
+        });
+      }
+      if (vidriftSources.length > 1) {
+        menuItems.push({
+          id: 'versions',
+          label: 'Language / Version',
+          detail: labelOf(vidriftSources, vidriftActiveSource),
+          children: trackItems('version', vidriftSources, vidriftActiveSource, handleSelectVidriftSource),
+        });
+      }
+      if (vidriftQualities.length > 1) {
+        menuItems.push({
+          id: 'quality',
+          label: 'Quality',
+          detail: labelOf(vidriftQualities, vidriftActiveQuality) ?? 'Auto',
+          children: trackItems('quality', vidriftQualities, vidriftActiveQuality, handleSelectVidriftQuality),
+        });
+      }
+      if (usableVidriftServers.length > 1) {
+        menuItems.push({
+          id: 'mirrors',
+          label: 'Mirror',
+          detail: labelOf(usableVidriftServers, vidriftActiveServer),
+          children: trackItems('mirror', usableVidriftServers, vidriftActiveServer, handleSelectVidriftServer),
+        });
+      }
+    }
+
+    menuItems.push(
+      {
+        id: 'reload',
+        label: 'Reload Player',
+        onSelect: (menu) => {
+          menu.close(false);
+          hasAutoFocusedPlayerRef.current = null;
+          setPlaybackError(null);
+          setPlayerReloadKey((k) => k + 1);
+        },
+      },
+      {
+        id: 'shield',
+        label: 'Ad Shield',
+        detail: shieldActive ? 'On' : 'Off',
+        onSelect: () => updateShieldSettings({ enabled: !shieldSettings.enabled }),
+      },
+      {
+        id: 'mouse',
+        label: remoteControlMode === 'mouse' ? 'Switch to Button Mode' : 'Switch to Mouse Mode',
+        onSelect: (menu) => {
+          menu.close(false);
+          toggleRemoteControlMode();
+        },
+      },
+      {
+        id: 'details',
+        label: 'Details',
+        onSelect: () => onOpenDetails(tmdbId, mode),
+      },
+      {
+        id: 'exit',
+        label: 'Exit Player',
+        onSelect: () => onBack(),
+      }
+    );
+
+    const menuTitle = title ?? selectedProvider.name;
+    const menuSubtitle =
+      mode === 'tv'
+        ? `S${season} · E${episode}${currentEpisodeInfo?.name ? ` — ${currentEpisodeInfo.name}` : ''}`
+        : selectedProvider.name;
+
+    return createPortal(
+      <div className="fixed inset-0 z-[200] bg-black" data-tv-watch="true">
+        <div ref={playerContainerRef} className="tv-video-frame absolute inset-0 bg-black">
+          {playerSurface}
+        </div>
+
+        {tvMenuOpen && (
+          <TvWatchMenu
+            title={menuTitle}
+            subtitle={menuSubtitle}
+            items={menuItems}
+            inputMode={remoteControlMode}
+            onClose={closeTvMenu}
+          />
+        )}
+
+        {!tvMenuOpen && remoteControlMode === 'mouse' && (
+          <button
+            type="button"
+            onClick={openTvMenu}
+            className="absolute top-4 right-4 z-40 h-11 px-4 rounded-full bg-black/70 border border-white/20 text-white text-sm font-semibold cursor-pointer"
+          >
+            Menu
+          </button>
+        )}
+      </div>,
+      document.body
+    );
+  }
+
   return (
     <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 pt-16 md:pt-24 pb-14">
       {/* Top Action Bar */}
@@ -1382,111 +1800,7 @@ export function VideoPlayer({
           playerFrameActive ? 'border-[#E50914] ring-2 ring-[#E50914]/70' : 'border-white/10'
         }`}
       >
-        {playerUrl && !iframeLoaded && !playbackError && (
-          <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#0B0B0F] text-zinc-300 z-10 pointer-events-none">
-            <Loader2 className="w-8 h-8 text-[#E50914] animate-spin mb-3" />
-            <p className="text-sm font-medium">Loading {selectedProvider.name} player...</p>
-          </div>
-        )}
-
-        {!urlResolution.ok || playbackError ? (
-          <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center bg-[#0D0D12] z-20">
-            <AlertTriangle className="w-9 h-9 text-[#E50914] mb-3" />
-            <h2 className="font-display text-lg font-bold text-white">
-              {selectedProvider.name} could not load this stream
-            </h2>
-            <p className="mt-1.5 text-sm text-zinc-400 max-w-lg">
-              {!urlResolution.ok ? urlResolution.error : playbackError}
-            </p>
-            <div
-              ref={errorActionsRef}
-              data-tv-row="player-error-actions"
-              className="mt-5 flex flex-wrap items-center justify-center gap-2.5"
-            >
-              {urlResolution.ok && (
-                <button
-                  type="button"
-                  data-tv-autofocus="true"
-                  onClick={() => {
-                    setPlaybackError(null);
-                    setPlayerReloadKey((k) => k + 1);
-                  }}
-                  className="min-h-[40px] px-4 py-2 rounded-lg bg-[#E50914] hover:bg-[#F40A17] text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2 cursor-pointer"
-                >
-                  <RotateCcw className="w-4 h-4" />
-                  <span>Retry {selectedProvider.name}</span>
-                </button>
-              )}
-              {selectedProvider.serverOptions &&
-                selectedProvider.serverOptions
-                  .filter((opt) => opt.value !== activeProviderServer)
-                  .slice(0, 3)
-                  .map((opt) => (
-                    <button
-                      key={`err-srv-${opt.value}`}
-                      type="button"
-                      onClick={() => handleSelectProviderServer(opt.value)}
-                      className="min-h-[40px] px-4 py-2 rounded-lg bg-white/12 hover:bg-white/20 border border-white/15 text-white text-xs sm:text-sm font-medium transition-colors cursor-pointer"
-                    >
-                      Try {opt.label}
-                    </button>
-                  ))}
-              {fallbackProviders.slice(0, 4).map((provider, idx) => (
-                <button
-                  key={provider.id}
-                  type="button"
-                  data-tv-autofocus={!urlResolution.ok && idx === 0 ? 'true' : undefined}
-                  onClick={() => handleSelectProvider(provider.id)}
-                  className="min-h-[40px] px-4 py-2 rounded-lg bg-white/10 hover:bg-white/18 border border-white/12 text-white text-xs sm:text-sm font-medium transition-colors cursor-pointer"
-                >
-                  Switch to {provider.name}
-                </button>
-              ))}
-            </div>
-          </div>
-        ) : (
-          <iframe
-            ref={iframeRef}
-            key={`${selectedProvider.id}-${playerUrl}-${playerReloadKey}`}
-            tabIndex={0}
-            data-tv-focusable="true"
-            data-tv-autofocus="true"
-            src={playerUrl ?? undefined}
-            title={
-              title
-                ? mode === 'tv'
-                  ? `${title} Season ${season} Episode ${episode} (${selectedProvider.name})`
-                  : `${title} (${selectedProvider.name})`
-                : `${selectedProvider.name} Video Player`
-            }
-            allow={selectedProvider.embedConfig.allow}
-            allowFullScreen={selectedProvider.embedConfig.allowFullScreen}
-            referrerPolicy={selectedProvider.embedConfig.referrerPolicy}
-            onFocus={() => {
-              setPlayerFrameActive(true);
-              window.MarqueeNative?.setIframeFocused?.(true);
-            }}
-            onBlur={() => {
-              window.requestAnimationFrame(() => {
-                if (document.activeElement !== iframeRef.current) {
-                  setPlayerFrameActive(false);
-                  window.MarqueeNative?.setIframeFocused?.(false);
-                }
-              });
-            }}
-            onLoad={() => {
-              setIframeLoaded(true);
-              tryInitialPlayerFocus();
-            }}
-            onError={() =>
-              setPlaybackError(
-                `${selectedProvider.name} failed to load in the player frame. Choose another source below.`
-              )
-            }
-            className="w-full h-full border-0"
-          />
-        )}
-
+        {playerSurface}
       </div>
 
       {/* Remote control bar sits BELOW the video, never over it (Fire TV black-picture issue) */}
