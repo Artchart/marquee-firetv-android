@@ -43,6 +43,8 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import com.marquee.firetv.update.ApkUpdateInstaller
 import com.marquee.firetv.update.GitHubReleaseChecker
 import com.marquee.firetv.update.InstallLaunchResult
@@ -358,6 +360,21 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /**
+     * Injects assets/marquee_frame.js into every frame, including cross-origin provider players,
+     * so the remote works the same in all of them (OK = play/pause, Left/Right = skip, Up/Down =
+     * show controls) and the Marquee page can drive playback for any provider.
+     */
+    private fun installRemoteBridge() {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+        try {
+            val script = assets.open("marquee_frame.js").bufferedReader().use { it.readText() }
+            WebViewCompat.addDocumentStartJavaScript(webView, script, setOf("*"))
+        } catch (e: Exception) {
+            // Bridge is an enhancement: without it the players keep their own key handling
+        }
+    }
+
     @SuppressLint("SetJavaScriptEnabled")
     private fun configureWebView() {
         val cookieManager = CookieManager.getInstance()
@@ -397,6 +414,8 @@ class MainActivity : AppCompatActivity() {
             val defaultUa = userAgentString ?: ""
             userAgentString = defaultUa.replace("; wv", "")
         }
+
+        installRemoteBridge()
 
         webView.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(

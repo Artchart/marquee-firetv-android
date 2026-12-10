@@ -161,9 +161,10 @@ export function TvPlayerOverlay({
   const [duration, setDuration] = useState(0);
   useEffect(() => {
     const onMessage = (event: MessageEvent) => {
-      if (event.origin !== progressOrigin) return;
       const msg = event.data as Record<string, unknown> | null;
       if (!msg || typeof msg !== 'object') return;
+      // VidRift API messages, or the Fire TV in-frame bridge (any provider, any nested frame)
+      if (event.origin !== progressOrigin && msg.__mq !== 'state') return;
       if (typeof msg.currentTime === 'number' && Number.isFinite(msg.currentTime)) {
         setCurrentTime(Math.floor(msg.currentTime));
       }

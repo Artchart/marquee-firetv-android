@@ -167,7 +167,6 @@ export function VideoPlayer({
   // Flips once when VidRift reports real playback; VidRift only starts after a genuine
   // press inside its own player, so the TV overlay waits for this before taking focus.
   const [vidriftHasStarted, setVidriftHasStarted] = useState(false);
-  const overlayHandoffKeyRef = useRef<string | null>(null);
 
   const [serverByProvider, setServerByProvider] = useState<Partial<Record<ProviderId, string>>>(
     {}
@@ -286,7 +285,8 @@ export function VideoPlayer({
     setPlayerFrameActive(false);
     window.MarqueeNative?.setIframeFocused?.(false);
     window.requestAnimationFrame(() => {
-      const target = controlPlayerBtnRef.current ?? backBtnRef.current;
+      // Back from the video lands on the remote bar just below it (when shown)
+      const target = overlayPrimaryRef.current ?? controlPlayerBtnRef.current ?? backBtnRef.current;
       target?.focus({ preventScroll: true });
     });
   }, []);
@@ -415,7 +415,6 @@ export function VideoPlayer({
     lastPlaybackTimeRef.current = 0;
     pendingResumeRef.current = null;
     hasAutoFocusedPlayerRef.current = null;
-    overlayHandoffKeyRef.current = null;
   }, [mode, tmdbId, season, episode]);
 
   // Reset iframe loading & VidRift variant discovery state when stream URL or provider changes
@@ -810,46 +809,64 @@ export function VideoPlayer({
         }
       : null;
 
-  const tvOverlayActive = Boolean(
+  // Fire TV app bridge (assets/marquee_frame.js runs inside every player frame): reports
+  // playback state and accepts play/pause/seek/mute commands for any provider.
+  const [bridgeState, setBridgeState] = useState<{ paused: boolean; muted: boolean } | null>(null);
+  useEffect(() => {
+    setBridgeState(null);
+    if (selectedProvider.id === 'vidrift') return;
+    const onMessage = (event: MessageEvent) => {
+      const msg = event.data as Record<string, unknown> | null;
+      if (!msg || typeof msg !== 'object' || msg.__mq !== 'state') return;
+      const paused = Boolean(msg.paused);
+      const muted = Boolean(msg.muted);
+      setBridgeState((prev) =>
+        prev && prev.paused === paused && prev.muted === muted ? prev : { paused, muted }
+      );
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [selectedProvider.id, playerUrl, playerReloadKey]);
+
+  const sendBridgeCommand = useCallback((action: string, value?: number | boolean) => {
+    iframeRef.current?.contentWindow?.postMessage({ __mq: 'cmd', action, value }, '*');
+  }, []);
+
+  const bridgeRemoteControls: RemotePlayerControlState | null = bridgeState
+    ? {
+        ready: true,
+        paused: bridgeState.paused,
+        muted: bridgeState.muted,
+        volume: 1,
+        isFullscreen,
+        qualities: [],
+        activeQualityValue: null,
+        subtitles: [],
+        activeSubtitleValue: null,
+      }
+    : null;
+
+  const handleBridgePlayPause = useCallback(() => {
+    setBridgeState((prev) => (prev ? { ...prev, paused: !prev.paused } : prev));
+    sendBridgeCommand('toggle');
+  }, [sendBridgeCommand]);
+  const handleBridgeSeek = useCallback(
+    (seconds: number) => sendBridgeCommand('seek', seconds),
+    [sendBridgeCommand]
+  );
+  const handleBridgeToggleMute = useCallback(() => {
+    setBridgeState((prev) => (prev ? { ...prev, muted: !prev.muted } : prev));
+    sendBridgeCommand('mute');
+  }, [sendBridgeCommand]);
+
+  const vidriftBarActive = Boolean(
     selectedProvider.id === 'vidrift' &&
       vidriftStateReady &&
       vidriftHasStarted &&
-      vidriftRemoteControls &&
-      playerUrl &&
-      !playbackError
+      vidriftRemoteControls
   );
-
-  // Button Mode: once VidRift exposes its control API, move remote focus from the iframe
-  // to the on-video overlay so D-pad keys drive playback. Fall back to iframe focus otherwise.
-  useEffect(() => {
-    if (selectedProvider.id !== 'vidrift' || !iframeLoaded || playbackError) return;
-    if (!vidriftStateReady || !vidriftHasStarted) return;
-    if (remoteControlMode !== 'button') return;
-    if (overlayHandoffKeyRef.current === playbackFocusKey) return;
-    const isTvNav =
-      document.documentElement.getAttribute('data-tv-nav') === 'true' ||
-      window.__MARQUEE_IS_TV__ === true;
-    if (!isTvNav) return;
-    const active = document.activeElement;
-    if (active && active !== document.body && active !== iframeRef.current) return;
-
-    overlayHandoffKeyRef.current = playbackFocusKey;
-    if (active === iframeRef.current) iframeRef.current?.blur();
-    setPlayerFrameActive(false);
-    window.MarqueeNative?.setIframeFocused?.(false);
-    window.requestAnimationFrame(() => {
-      overlayPrimaryRef.current?.focus({ preventScroll: true });
-      playerContainerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    });
-  }, [
-    selectedProvider.id,
-    iframeLoaded,
-    playbackError,
-    vidriftStateReady,
-    vidriftHasStarted,
-    remoteControlMode,
-    playbackFocusKey,
-  ]);
+  const tvBarControls = vidriftBarActive ? vidriftRemoteControls : bridgeRemoteControls;
+  const tvOverlayActive = Boolean(tvBarControls && playerUrl && !playbackError);
 
   // Entering/leaving fullscreen: keep remote focus on the overlay's Play/Pause button
   const prevFullscreenRef = useRef(isFullscreen);
@@ -1338,9 +1355,9 @@ export function VideoPlayer({
       )}
 
       <p className="mb-3 text-xs text-zinc-400">
-        {selectedProvider.id === 'vidrift'
-          ? 'Remote: OK = Play/Pause, Left/Right = skip 10s (hold to skip faster), Up = seek bar. The on-video controls hide while playing—press any button to bring them back. Choose "Player" to control the VidRift player directly; Back returns here.'
-          : 'Remote focus enters the player frame automatically when playback opens. Use your TV remote volume keys for audio level, and press Back to return to Marquee controls or switch providers (VidRift offers full Marquee D-pad playback controls).'}
+        Remote in the video: OK = Play/Pause, Left/Right = skip 10s (hold to skip faster), Up/Down = show
+        the player's controls. Press Back to reach the buttons below the video (subtitles, audio, fullscreen,
+        sources); select the video again to return to it.
       </p>
 
       {playerFrameActive && playerUrl && !playbackError && (
@@ -1431,9 +1448,9 @@ export function VideoPlayer({
           <iframe
             ref={iframeRef}
             key={`${selectedProvider.id}-${playerUrl}-${playerReloadKey}`}
-            tabIndex={tvOverlayActive ? -1 : 0}
-            data-tv-focusable={tvOverlayActive ? undefined : 'true'}
-            data-tv-autofocus={tvOverlayActive ? undefined : 'true'}
+            tabIndex={0}
+            data-tv-focusable="true"
+            data-tv-autofocus="true"
             src={playerUrl ?? undefined}
             title={
               title
@@ -1473,18 +1490,18 @@ export function VideoPlayer({
       </div>
 
       {/* Remote control bar sits BELOW the video, never over it (Fire TV black-picture issue) */}
-      {tvOverlayActive && vidriftRemoteControls && (
+      {tvOverlayActive && tvBarControls && (
         <TvPlayerOverlay
-          controls={vidriftRemoteControls}
-          audios={vidriftAudios}
-          activeAudioValue={vidriftActiveAudio}
+          controls={tvBarControls}
+          audios={vidriftBarActive ? vidriftAudios : []}
+          activeAudioValue={vidriftBarActive ? vidriftActiveAudio : null}
           progressOrigin="https://embed.vidrift.net"
-          notice={vidriftNotice}
+          notice={vidriftBarActive ? vidriftNotice : null}
           inputMode={remoteControlMode}
           primaryButtonRef={overlayPrimaryRef}
-          onPlayPause={handleVidriftPlayPause}
-          onSeek={handleVidriftSeek}
-          onToggleMute={handleVidriftToggleMute}
+          onPlayPause={vidriftBarActive ? handleVidriftPlayPause : handleBridgePlayPause}
+          onSeek={vidriftBarActive ? handleVidriftSeek : handleBridgeSeek}
+          onToggleMute={vidriftBarActive ? handleVidriftToggleMute : handleBridgeToggleMute}
           onToggleFullscreen={handleToggleFullscreen}
           onSelectSubtitle={handleSelectVidriftSubtitle}
           onSelectQuality={handleSelectVidriftQuality}
