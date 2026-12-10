@@ -58,7 +58,7 @@ import {
 import { ProviderSelector } from './ProviderSelector';
 import { SeasonSelector } from './SeasonSelector';
 import { TvPlayerOverlay } from './TvPlayerOverlay';
-import { TvWatchMenu, type TvMenuItem } from './TvWatchMenu';
+import { TvWatchMenu, type TvMenuApi, type TvMenuItem } from './TvWatchMenu';
 
 const PREFERRED_PROVIDER_STORAGE_KEY = 'marquee_preferred_provider_v1';
 
@@ -853,7 +853,11 @@ export function VideoPlayer({
 
   // Fire TV app bridge (assets/marquee_frame.js runs inside every player frame): reports
   // playback state and accepts play/pause/seek/mute commands for any provider.
-  const [bridgeState, setBridgeState] = useState<{ paused: boolean; muted: boolean } | null>(null);
+  const [bridgeState, setBridgeState] = useState<{
+    paused: boolean;
+    muted: boolean;
+    volume: number;
+  } | null>(null);
   useEffect(() => {
     setBridgeState(null);
     if (selectedProvider.id === 'vidrift') return;
@@ -862,8 +866,14 @@ export function VideoPlayer({
       if (!msg || typeof msg !== 'object' || msg.__mq !== 'state') return;
       const paused = Boolean(msg.paused);
       const muted = Boolean(msg.muted);
+      const volume =
+        typeof msg.volume === 'number' && Number.isFinite(msg.volume)
+          ? Math.max(0, Math.min(1, msg.volume))
+          : 1;
       setBridgeState((prev) =>
-        prev && prev.paused === paused && prev.muted === muted ? prev : { paused, muted }
+        prev && prev.paused === paused && prev.muted === muted && prev.volume === volume
+          ? prev
+          : { paused, muted, volume }
       );
     };
     window.addEventListener('message', onMessage);
@@ -879,7 +889,7 @@ export function VideoPlayer({
         ready: true,
         paused: bridgeState.paused,
         muted: bridgeState.muted,
-        volume: 1,
+        volume: bridgeState.volume,
         isFullscreen,
         qualities: [],
         activeQualityValue: null,
@@ -1426,6 +1436,49 @@ export function VideoPlayer({
           })),
         });
       }
+    }
+
+    // Volume: VidRift through its API, every other provider through the in-player remote bridge
+    {
+      const isVidrift = selectedProvider.id === 'vidrift' && vidriftStateReady;
+      const muted = isVidrift ? vidriftMuted : bridgeState?.muted ?? false;
+      const level = isVidrift ? vidriftVolume : bridgeState?.volume ?? 1;
+      const pct = Math.round(level * 100);
+      const setLevel = (next: number) => {
+        if (isVidrift) {
+          setVidriftVolume(next);
+          setVidriftMuted(next === 0);
+          sendVidriftCommand({ type: 'vidrift:set', volume: next, muted: next === 0 });
+        } else {
+          setBridgeState((prev) => (prev ? { ...prev, volume: next, muted: next === 0 } : prev));
+          sendBridgeCommand('volume', next);
+        }
+      };
+      menuItems.push({
+        id: 'volume',
+        label: 'Volume',
+        detail: muted ? 'Muted' : `${pct}%`,
+        children: [
+          {
+            id: 'vol-mute',
+            label: muted ? 'Unmute' : 'Mute',
+            onSelect: (menu) => {
+              if (isVidrift) handleVidriftToggleMute();
+              else handleBridgeToggleMute();
+              menu.close(true);
+            },
+          },
+          ...[100, 75, 50, 25, 10].map((value) => ({
+            id: `vol-${value}`,
+            label: `${value}%`,
+            checked: !muted && Math.abs(pct - value) < 5,
+            onSelect: (menu: TvMenuApi) => {
+              setLevel(value / 100);
+              menu.close(true);
+            },
+          })),
+        ],
+      });
     }
 
     menuItems.push({

@@ -9,12 +9,12 @@
 //   CONTROLS MODE (a player button is highlighted with a red ring)
 //     arrows               move the highlight between the player's own buttons (CC, settings, volume...)
 //     OK                   press it; a menu it opens (CC / quality / settings) gets the highlight
-//     Left / Right on a volume slider: volume; on the seek bar: skip
+//     Up / Down on a volume control: volume up / down; Left / Right on the seek bar: skip
 //     moving past the edge, or ~7s without a press, returns to VIDEO MODE
 //   Back is handled natively (opens Marquee's player menu).
 //
-//   Marquee page -> player:  postMessage({ __mq: 'cmd', action: 'toggle'|'play'|'pause'|'seek'|'mute', value })
-//   player -> Marquee page:  postMessage({ __mq: 'state', paused, muted, currentTime, duration })
+//   Marquee page -> player:  postMessage({ __mq: 'cmd', action: 'toggle'|'play'|'pause'|'seek'|'mute'|'volume', value })
+//   player -> Marquee page:  postMessage({ __mq: 'state', paused, muted, volume, currentTime, duration })
 // Frames without the video forward keys and commands to their player child frame.
 (() => {
   if (window.__marqueeBridge) return;
@@ -128,14 +128,30 @@
   };
 
   // ---------- highlight & spatial navigation over the player's own controls ----------
-  const ensureStyle = () => {
-    if (document.getElementById('__mq-style')) return;
-    const st = document.createElement('style');
-    st.id = '__mq-style';
-    st.textContent =
-      '.' + HL + '{outline:3px solid #E50914 !important;outline-offset:2px !important;' +
-      'box-shadow:0 0 0 6px rgba(229,9,20,.45) !important;border-radius:6px;}';
-    (document.head || document.documentElement).appendChild(st);
+  // Highlight with inline styles: page stylesheets can't reach controls inside shadow DOM
+  const HL_PROPS = [
+    ['outline', '3px solid #E50914'],
+    ['outline-offset', '2px'],
+    ['box-shadow', '0 0 0 6px rgba(229,9,20,.45)'],
+  ];
+  const markOn = (el) => {
+    if (el.__mqSaved) return;
+    el.__mqSaved = HL_PROPS.map(([prop]) => [
+      prop,
+      el.style.getPropertyValue(prop),
+      el.style.getPropertyPriority(prop),
+    ]);
+    for (const [prop, val] of HL_PROPS) el.style.setProperty(prop, val, 'important');
+    el.setAttribute(HL, '');
+  };
+  const markOff = (el) => {
+    if (!el || !el.__mqSaved) return;
+    for (const [prop, val, prio] of el.__mqSaved) {
+      if (val) el.style.setProperty(prop, val, prio);
+      else el.style.removeProperty(prop);
+    }
+    el.__mqSaved = null;
+    el.removeAttribute(HL);
   };
 
   const SEL = [
@@ -172,7 +188,8 @@
     const r = el.getBoundingClientRect();
     if (r.width < 6 || r.height < 6) return false;
     if (r.right <= 0 || r.bottom <= 0 || r.left >= innerWidth || r.top >= innerHeight) return false;
-    for (let n = el, i = 0; n && n.nodeType === 1 && i < 8; n = n.parentElement, i++) {
+    const up = (n) => n.parentElement || (n.parentNode && n.parentNode.host) || null;
+    for (let n = el, i = 0; n && n.nodeType === 1 && i < 10; n = up(n), i++) {
       const s = getComputedStyle(n);
       if (s.display === 'none' || s.visibility === 'hidden' || parseFloat(s.opacity) < 0.05) return false;
     }
@@ -182,7 +199,16 @@
   const candidates = () => {
     const frameArea = innerWidth * innerHeight;
     const list = [];
-    for (const el of document.querySelectorAll(CORE_SEL + ',' + EXTRA_SEL)) {
+    const all = [];
+    const collect = (root, depth) => {
+      for (const el of root.querySelectorAll(CORE_SEL + ',' + EXTRA_SEL)) all.push(el);
+      if (depth > 4) return;
+      for (const host of root.querySelectorAll('*')) {
+        if (host.shadowRoot) collect(host.shadowRoot, depth + 1);
+      }
+    };
+    collect(document, 0);
+    for (const el of all) {
       if (el.tagName === 'VIDEO' || el.tagName === 'IFRAME') continue;
       if (!el.matches(CORE_SEL) && el.parentElement && el.parentElement.closest(CORE_SEL)) continue;
       if (el.disabled) continue;
@@ -242,7 +268,7 @@
   };
 
   const clearHighlight = () => {
-    if (current) current.classList.remove(HL);
+    markOff(current);
     current = null;
     clearTimeout(idleTimer);
     clearInterval(wakeTimer);
@@ -254,11 +280,12 @@
   };
 
   const highlight = (el) => {
-    ensureStyle();
-    if (current && current !== el) current.classList.remove(HL);
-    if (current && current !== el) pointerAt(current, ['pointerout', 'mouseout', 'pointerleave', 'mouseleave']);
+    if (current && current !== el) {
+      markOff(current);
+      pointerAt(current, ['pointerout', 'mouseout', 'pointerleave', 'mouseleave']);
+    }
     current = el;
-    el.classList.add(HL);
+    markOn(el);
     pointerAt(el, ['pointerover', 'mouseover', 'pointerenter', 'mouseenter', 'pointermove', 'mousemove']);
     try {
       el.focus({ preventScroll: true });
@@ -277,6 +304,19 @@
     const text = ((el.getAttribute('aria-label') || '') + ' ' + (el.className || '')).toLowerCase();
     if (/seek|progress|time|scrub|position/.test(text)) return true;
     return el.getBoundingClientRect().width > innerWidth * 0.4;
+  };
+
+  const describe = (el) =>
+    [el.getAttribute('aria-label'), el.getAttribute('title'), el.id, String(el.className && el.className.baseVal === undefined ? el.className : '')]
+      .filter(Boolean)
+      .join(' ');
+  const isVolumeControl = (el) => {
+    if (isSlider(el) && !isSeekSlider(el)) return true;
+    const up = (n) => n.parentElement || (n.parentNode && n.parentNode.host) || null;
+    for (let n = el, i = 0; n && n.nodeType === 1 && i < 4; n = up(n), i++) {
+      if (/volume|mute|sound|audio-?level/i.test(describe(n))) return true;
+    }
+    return false;
   };
 
   // A menu that opened after pressing a control (CC, quality, settings): highlight inside it
@@ -305,6 +345,27 @@
     }, 320);
   };
 
+  // Small "Volume 60%" label on the video after a change
+  let osdEl = null;
+  let osdTimer = 0;
+  const showVolume = (v) => {
+    if (!document.body) return;
+    if (!osdEl) {
+      osdEl = document.createElement('div');
+      osdEl.setAttribute('aria-hidden', 'true');
+      osdEl.style.cssText =
+        'position:fixed;top:24px;right:24px;z-index:2147483647;padding:10px 16px;border-radius:10px;' +
+        'background:rgba(0,0,0,.75);color:#fff;font:600 18px/1.2 system-ui,sans-serif;pointer-events:none;';
+    }
+    if (!osdEl.isConnected) document.body.appendChild(osdEl);
+    osdEl.textContent = v.muted || v.volume === 0 ? 'Muted' : `Volume ${Math.round(v.volume * 100)}%`;
+    osdEl.style.display = 'block';
+    clearTimeout(osdTimer);
+    osdTimer = setTimeout(() => {
+      if (osdEl) osdEl.style.display = 'none';
+    }, 1500);
+  };
+
   // ---------- commands from the Marquee page ----------
   const runCommand = (cmd) => {
     const v = bigVideo();
@@ -328,6 +389,15 @@
         break;
       case 'mute':
         v.muted = typeof cmd.value === 'boolean' ? cmd.value : !v.muted;
+        showVolume(v);
+        break;
+      case 'volume':
+        if (typeof cmd.value === 'number' && Number.isFinite(cmd.value)) {
+          const level = Math.max(0, Math.min(1, cmd.value));
+          v.volume = level;
+          v.muted = level === 0;
+          showVolume(v);
+        }
         break;
       default:
         break;
@@ -384,14 +454,21 @@
         followPopup(pressed, before);
         return true;
       }
-      if ((name === 'left' || name === 'right') && isSlider(current)) {
-        const sign = name === 'left' ? -1 : 1;
-        if (v && hasMedia(v) && isSeekSlider(current)) {
-          seekKey(v, sign, repeat);
-        } else if (v) {
+      // Volume control highlighted: Up / Down change the volume (Left / Right keep moving)
+      if ((name === 'up' || name === 'down') && isVolumeControl(current)) {
+        if (v) {
+          const sign = name === 'up' ? 1 : -1;
           v.muted = false;
           v.volume = Math.max(0, Math.min(1, Math.round((v.volume + 0.1 * sign) * 10) / 10));
+          if (v.volume === 0) v.muted = true;
+          showVolume(v);
+          report();
         }
+        return true;
+      }
+      // Seek bar highlighted: Left / Right skip
+      if ((name === 'left' || name === 'right') && isSlider(current) && isSeekSlider(current)) {
+        if (v && hasMedia(v)) seekKey(v, name === 'left' ? -1 : 1, repeat);
         return true;
       }
       const next = findNext(rectOf(current), name, candidates());
@@ -483,10 +560,11 @@
       __mq: 'state',
       paused: v.paused || v.ended,
       muted: v.muted,
+      volume: Math.round((v.volume || 0) * 100) / 100,
       currentTime: Math.floor(v.currentTime || 0),
       duration: Number.isFinite(v.duration) ? Math.floor(v.duration) : 0,
     };
-    const sig = `${state.paused}|${state.muted}|${state.currentTime}|${state.duration}`;
+    const sig = `${state.paused}|${state.muted}|${state.volume}|${state.currentTime}|${state.duration}`;
     if (sig === lastSig) return;
     lastSig = sig;
     try {
