@@ -107,8 +107,8 @@ interface TvPlayerOverlayProps {
   controls: RemotePlayerControlState;
   audios: PlayerTrackOption[];
   activeAudioValue: string | number | null;
-  currentTime: number;
-  duration: number;
+  /** Origin whose progress/state postMessages carry currentTime + duration. */
+  progressOrigin: string;
   notice: string | null;
   inputMode: 'button' | 'mouse';
   primaryButtonRef: RefObject<HTMLButtonElement | null>;
@@ -138,8 +138,7 @@ export function TvPlayerOverlay({
   controls,
   audios,
   activeAudioValue,
-  currentTime,
-  duration,
+  progressOrigin,
   notice,
   inputMode,
   primaryButtonRef,
@@ -163,6 +162,33 @@ export function TvPlayerOverlay({
   const seekTimerRef = useRef<number | null>(null);
   const lastRepeatAtRef = useRef(0);
   const [pendingSeek, setPendingSeek] = useState(0);
+
+  // Playback clock lives here (whole seconds) so progress ticks never re-render the page.
+  const [currentTime, setCurrentTime] = useState(0);
+  const [duration, setDuration] = useState(0);
+  useEffect(() => {
+    const onMessage = (event: MessageEvent) => {
+      if (event.origin !== progressOrigin) return;
+      const msg = event.data as Record<string, unknown> | null;
+      if (!msg || typeof msg !== 'object') return;
+      if (typeof msg.currentTime === 'number' && Number.isFinite(msg.currentTime)) {
+        setCurrentTime(Math.floor(msg.currentTime));
+      }
+      if (typeof msg.duration === 'number' && Number.isFinite(msg.duration) && msg.duration > 0) {
+        setDuration(Math.floor(msg.duration));
+      }
+    };
+    window.addEventListener('message', onMessage);
+    return () => window.removeEventListener('message', onMessage);
+  }, [progressOrigin]);
+
+  const seekNow = useCallback(
+    (seconds: number) => {
+      setCurrentTime((t) => Math.max(0, t + seconds));
+      onSeek(seconds);
+    },
+    [onSeek]
+  );
 
   const setShown = useCallback((next: boolean) => {
     visibleRef.current = next;
@@ -212,10 +238,10 @@ export function TvPlayerOverlay({
         pendingSeekRef.current = 0;
         seekTimerRef.current = null;
         setPendingSeek(0);
-        if (total !== 0) onSeek(total);
+        if (total !== 0) seekNow(total);
       }, SEEK_COMMIT_DELAY_MS);
     },
-    [onSeek]
+    [seekNow]
   );
 
   // Capture-phase remote handling so it runs before the global D-pad navigation hook
@@ -310,7 +336,7 @@ export function TvPlayerOverlay({
       onFocusCapture={poke}
       onPointerMove={poke}
       onPointerDown={poke}
-      className={`absolute inset-x-0 bottom-0 z-30 bg-gradient-to-t from-black/95 via-black/70 to-transparent transition-opacity duration-300 ${
+      className={`absolute inset-x-0 bottom-0 z-30 bg-gradient-to-t from-black/95 via-black/70 to-transparent ${
         big ? 'px-10 pb-8 pt-24' : 'px-4 sm:px-6 pb-4 pt-16'
       } ${visible ? 'opacity-100' : 'opacity-0'}`}
     >
@@ -366,7 +392,7 @@ export function TvPlayerOverlay({
             if (!safeDuration) return;
             const rect = e.currentTarget.getBoundingClientRect();
             const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
-            onSeek(Math.round(ratio * safeDuration - currentTime));
+            seekNow(Math.round(ratio * safeDuration - currentTime));
           }}
           className="group flex-1 py-2.5 rounded-full cursor-pointer"
         >
@@ -390,11 +416,11 @@ export function TvPlayerOverlay({
         data-tv-row="player-overlay-controls"
         className="flex items-center gap-2.5 overflow-x-auto no-scrollbar py-2 px-2 -mx-2"
       >
-        <button type="button" onClick={() => onSeek(-30)} aria-label="Back 30 seconds" className={btn}>
+        <button type="button" onClick={() => seekNow(-30)} aria-label="Back 30 seconds" className={btn}>
           <RotateCcw className={icon} />
           <span>30</span>
         </button>
-        <button type="button" onClick={() => onSeek(-10)} aria-label="Back 10 seconds" className={btn}>
+        <button type="button" onClick={() => seekNow(-10)} aria-label="Back 10 seconds" className={btn}>
           <RotateCcw className={icon} />
           <span>10</span>
         </button>
@@ -412,11 +438,11 @@ export function TvPlayerOverlay({
             <Pause className={`${big ? 'w-8 h-8' : 'w-7 h-7'} fill-current`} />
           )}
         </button>
-        <button type="button" onClick={() => onSeek(10)} aria-label="Forward 10 seconds" className={btn}>
+        <button type="button" onClick={() => seekNow(10)} aria-label="Forward 10 seconds" className={btn}>
           <span>10</span>
           <RotateCw className={icon} />
         </button>
-        <button type="button" onClick={() => onSeek(30)} aria-label="Forward 30 seconds" className={btn}>
+        <button type="button" onClick={() => seekNow(30)} aria-label="Forward 30 seconds" className={btn}>
           <span>30</span>
           <RotateCw className={icon} />
         </button>

@@ -164,8 +164,10 @@ export function VideoPlayer({
   const [vidriftSubtitles, setVidriftSubtitles] = useState<PlayerTrackOption[]>([]);
   const [vidriftActiveSubtitle, setVidriftActiveSubtitle] = useState<string | number | null>(null);
   const [vidriftNotice, setVidriftNotice] = useState<string | null>(null);
-  const [vidriftCurrentTime, setVidriftCurrentTime] = useState(0);
-  const [vidriftDuration, setVidriftDuration] = useState(0);
+  // Flips once when VidRift reports real playback; VidRift only starts after a genuine
+  // press inside its own player, so the TV overlay waits for this before taking focus.
+  const [vidriftHasStarted, setVidriftHasStarted] = useState(false);
+  const overlayHandoffKeyRef = useRef<string | null>(null);
 
   const [serverByProvider, setServerByProvider] = useState<Partial<Record<ProviderId, string>>>(
     {}
@@ -413,6 +415,7 @@ export function VideoPlayer({
     lastPlaybackTimeRef.current = 0;
     pendingResumeRef.current = null;
     hasAutoFocusedPlayerRef.current = null;
+    overlayHandoffKeyRef.current = null;
   }, [mode, tmdbId, season, episode]);
 
   // Reset iframe loading & VidRift variant discovery state when stream URL or provider changes
@@ -434,8 +437,7 @@ export function VideoPlayer({
     setVidriftSubtitles([]);
     setVidriftActiveSubtitle(null);
     setVidriftNotice(null);
-    setVidriftCurrentTime(0);
-    setVidriftDuration(0);
+    setVidriftHasStarted(false);
     setVidriftDiscovering(selectedProvider.id === 'vidrift');
   }, [playerUrl, playerReloadKey, selectedProvider.id]);
 
@@ -566,10 +568,7 @@ export function VideoPlayer({
         const duration = typeof msg.duration === 'number' ? msg.duration : null;
         if (currentTime !== null) {
           lastPlaybackTimeRef.current = currentTime;
-          setVidriftCurrentTime(currentTime);
-        }
-        if (duration !== null && duration > 0) {
-          setVidriftDuration(duration);
+          if (currentTime > 0.5) setVidriftHasStarted(true);
         }
         if (currentTime !== null && duration !== null && duration > 0) {
           onRecordProviderProgress({
@@ -621,11 +620,8 @@ export function VideoPlayer({
         if (currentTime !== null && currentTime > 0) {
           lastPlaybackTimeRef.current = currentTime;
         }
-        if (currentTime !== null) {
-          setVidriftCurrentTime(currentTime);
-        }
-        if (duration !== null && duration > 0) {
-          setVidriftDuration(duration);
+        if (currentTime !== null && currentTime > 0.5) {
+          setVidriftHasStarted(true);
         }
         if (currentTime !== null && duration !== null && duration > 0) {
           onRecordProviderProgress({
@@ -766,7 +762,6 @@ export function VideoPlayer({
   const handleVidriftSeek = useCallback(
     (seconds: number) => {
       setVidriftNotice(null);
-      setVidriftCurrentTime((t) => Math.max(0, t + seconds));
       sendVidriftCommand({ type: 'vidrift:skip', seconds });
     },
     [sendVidriftCommand]
@@ -818,6 +813,7 @@ export function VideoPlayer({
   const tvOverlayActive = Boolean(
     selectedProvider.id === 'vidrift' &&
       vidriftStateReady &&
+      vidriftHasStarted &&
       vidriftRemoteControls &&
       playerUrl &&
       !playbackError
@@ -827,12 +823,9 @@ export function VideoPlayer({
   // to the on-video overlay so D-pad keys drive playback. Fall back to iframe focus otherwise.
   useEffect(() => {
     if (selectedProvider.id !== 'vidrift' || !iframeLoaded || playbackError) return;
-    if (!vidriftStateReady) {
-      if (!vidriftDiscovering) tryInitialPlayerFocus();
-      return;
-    }
+    if (!vidriftStateReady || !vidriftHasStarted) return;
     if (remoteControlMode !== 'button') return;
-    if (hasAutoFocusedPlayerRef.current === playbackFocusKey) return;
+    if (overlayHandoffKeyRef.current === playbackFocusKey) return;
     const isTvNav =
       document.documentElement.getAttribute('data-tv-nav') === 'true' ||
       window.__MARQUEE_IS_TV__ === true;
@@ -840,7 +833,7 @@ export function VideoPlayer({
     const active = document.activeElement;
     if (active && active !== document.body && active !== iframeRef.current) return;
 
-    hasAutoFocusedPlayerRef.current = playbackFocusKey;
+    overlayHandoffKeyRef.current = playbackFocusKey;
     if (active === iframeRef.current) iframeRef.current?.blur();
     setPlayerFrameActive(false);
     window.MarqueeNative?.setIframeFocused?.(false);
@@ -853,10 +846,9 @@ export function VideoPlayer({
     iframeLoaded,
     playbackError,
     vidriftStateReady,
-    vidriftDiscovering,
+    vidriftHasStarted,
     remoteControlMode,
     playbackFocusKey,
-    tryInitialPlayerFocus,
   ]);
 
   // Entering/leaving fullscreen: keep remote focus on the overlay's Play/Pause button
@@ -1467,8 +1459,7 @@ export function VideoPlayer({
             }}
             onLoad={() => {
               setIframeLoaded(true);
-              // VidRift gets the on-video remote overlay instead (see effect above)
-              if (selectedProvider.id !== 'vidrift') tryInitialPlayerFocus();
+              tryInitialPlayerFocus();
             }}
             onError={() =>
               setPlaybackError(
@@ -1490,8 +1481,7 @@ export function VideoPlayer({
             controls={vidriftRemoteControls}
             audios={vidriftAudios}
             activeAudioValue={vidriftActiveAudio}
-            currentTime={vidriftCurrentTime}
-            duration={vidriftDuration}
+            progressOrigin="https://embed.vidrift.net"
             notice={vidriftNotice}
             inputMode={remoteControlMode}
             primaryButtonRef={overlayPrimaryRef}

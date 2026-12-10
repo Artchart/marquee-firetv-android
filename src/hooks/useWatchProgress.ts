@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { EpisodeProgressEntry, MediaType, ProviderId, WatchProgressItem } from '../types/media';
 
 const STORAGE_KEY = 'marquee_watch_history_v1';
@@ -114,8 +114,11 @@ function extractEntriesFromPayload(payload: unknown): RawVidLinkMediaEntry[] {
   return entries;
 }
 
+const PROGRESS_SAVE_INTERVAL_MS = 5000;
+
 export function useWatchProgress() {
   const [items, setItems] = useState<WatchProgressItem[]>(() => readStoredHistory());
+  const lastProgressWriteRef = useRef<Map<string, { at: number; watched: number }>>(new Map());
 
   const persist = useCallback((updater: (prev: WatchProgressItem[]) => WatchProgressItem[]) => {
     setItems((prev) => {
@@ -206,6 +209,20 @@ export function useWatchProgress() {
       if (!Number.isFinite(progress.watchedDuration) || !Number.isFinite(progress.totalDuration) || progress.totalDuration <= 0) {
         return;
       }
+      // Providers post progress several times a second. Saving each tick re-renders the whole
+      // app and rewrites localStorage, which stalls playback on Fire TV, so save at most every
+      // few seconds per title (seeks/jumps are still saved right away).
+      const throttleKey = `${progress.type}-${progress.tmdbId}-${progress.season ?? ''}-${progress.episode ?? ''}`;
+      const last = lastProgressWriteRef.current.get(throttleKey);
+      const now = Date.now();
+      if (
+        last &&
+        now - last.at < PROGRESS_SAVE_INTERVAL_MS &&
+        Math.abs(progress.watchedDuration - last.watched) < 20
+      ) {
+        return;
+      }
+      lastProgressWriteRef.current.set(throttleKey, { at: now, watched: progress.watchedDuration });
       persist((prev) => {
         const now = Date.now();
         const pct = computePercentage(progress.watchedDuration, progress.totalDuration);

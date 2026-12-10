@@ -364,7 +364,10 @@ class MainActivity : AppCompatActivity() {
         cookieManager.setAcceptCookie(true)
         cookieManager.setAcceptThirdPartyCookies(webView, true)
 
-        webView.setLayerType(View.LAYER_TYPE_HARDWARE, null)
+        // Keep the default layer type: forcing LAYER_TYPE_HARDWARE renders the WebView into an
+        // offscreen buffer that embedded <video> surfaces don't reach on Fire TV, which plays
+        // audio over a black picture. The window is already hardware accelerated (manifest).
+        webView.setLayerType(View.LAYER_TYPE_NONE, null)
         webView.isFocusable = true
         webView.isFocusableInTouchMode = true
         webView.addJavascriptInterface(MarqueeNativeBridge(), "MarqueeNative")
