@@ -156,7 +156,13 @@ export type BrowseCategoryId =
   | 'hindi-tv'
   | 'pakistani-trending'
   | 'pakistani-new'
-  | 'pakistani-popular';
+  | 'pakistani-popular'
+  | 'punjabi-trending-movies'
+  | 'punjabi-popular-movies'
+  | 'punjabi-new-movies'
+  | 'punjabi-trending-tv'
+  | 'punjabi-popular-tv'
+  | 'punjabi-new-tv';
 
 export type AppRoute =
   | { view: 'home' }

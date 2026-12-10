@@ -9,6 +9,7 @@ declare global {
     __MARQUEE_NATIVE_POINTER__?: boolean;
     MarqueeNative?: {
       setIframeFocused?: (focused: boolean) => void;
+      setIframeMenuOpen?: (open: boolean) => void;
       setRemoteControlMode?: (mode: RemoteControlMode) => void;
     };
   }

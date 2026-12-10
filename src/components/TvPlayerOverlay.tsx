@@ -295,7 +295,12 @@ export function TvPlayerOverlay({
           </div>
           <button
             type="button"
-            onClick={onDismissNotice}
+            onClick={() => {
+              onDismissNotice();
+              window.requestAnimationFrame(() => {
+                primaryButtonRef.current?.focus({ preventScroll: true });
+              });
+            }}
             className="px-2 py-1 rounded text-zinc-200 hover:text-white underline underline-offset-2 shrink-0 cursor-pointer"
           >
             Dismiss
@@ -350,7 +355,7 @@ export function TvPlayerOverlay({
 
       <div
         data-tv-row="player-controls-buttons"
-        className="mt-2 flex items-center gap-2.5 overflow-x-auto no-scrollbar py-2 px-2 -mx-2"
+        className="mt-2 flex items-center gap-2.5 overflow-x-auto no-scrollbar py-3 px-2 -mx-2"
       >
         <button type="button" onClick={() => seekNow(-30)} aria-label="Back 30 seconds" className={btn}>
           <RotateCcw className={icon} />

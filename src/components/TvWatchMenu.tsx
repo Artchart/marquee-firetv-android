@@ -261,7 +261,9 @@ export function TvWatchMenu({ title, subtitle, items, inputMode, onClose }: TvWa
               }}
               onMouseEnter={() => setIndex(i)}
               className={`tv-menu-item w-full min-h-[52px] px-4 py-3 mb-1 rounded-xl flex items-center gap-3 text-left cursor-pointer outline-none ${
-                focused ? 'bg-white text-black' : 'text-zinc-100 hover:bg-white/10'
+                focused
+                  ? 'bg-white text-black ring-2 ring-[#E50914]'
+                  : 'text-zinc-100 hover:bg-white/10'
               } ${item.disabled ? 'opacity-40' : ''}`}
             >
               <span className="w-5 shrink-0 flex items-center justify-center">

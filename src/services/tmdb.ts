@@ -259,6 +259,11 @@ export function isStrictPakistaniDrama(item: MediaSummary): boolean {
   return true;
 }
 
+export function isStrictPunjabiMedia(item: MediaSummary, mediaType?: MediaType): boolean {
+  if (mediaType && item.mediaType !== mediaType) return false;
+  return item.originalLanguage === 'pa';
+}
+
 export async function discoverMedia(
   mediaType: MediaType,
   options: DiscoverMediaOptions = {}
@@ -296,15 +301,77 @@ export async function discoverMedia(
   }
   const raw = await apiGet<RawTmdbPaginatedResponse>(`/api/tmdb/discover/${mediaType}?${params.toString()}`);
   const normalized = normalizePaginated(raw, mediaType);
-  const results =
-    options.originCountry === 'PK'
-      ? deduplicateMedia(normalized.results.filter(isStrictPakistaniDrama))
-      : deduplicateMedia(normalized.results);
+  let filteredResults = normalized.results;
+  if (options.originCountry === 'PK') {
+    filteredResults = filteredResults.filter(isStrictPakistaniDrama);
+  } else if (options.originalLanguage === 'pa') {
+    filteredResults = filteredResults.filter((item) => isStrictPunjabiMedia(item, mediaType));
+  }
+  const results = deduplicateMedia(filteredResults);
 
   return {
     ...normalized,
     results,
   };
+}
+
+export type PunjabiMediaCategory = 'trending' | 'popular' | 'new';
+
+export async function fetchPunjabiMedia(
+  mediaType: MediaType,
+  category: PunjabiMediaCategory,
+  options: { page?: number; genreId?: number | null; sortBy?: string; minVotes?: number } = {}
+): Promise<PaginatedMediaResult> {
+  const page = options.page ?? 1;
+  const today = getTodayIsoDate();
+
+  if (category === 'trending' && !options.sortBy) {
+    const [discoverRes, globalTrendingRes] = await Promise.all([
+      discoverMedia(mediaType, {
+        page,
+        genreId: options.genreId,
+        originalLanguage: 'pa',
+        sortBy: 'popularity.desc',
+        dateLte: today,
+        ...(mediaType === 'movie'
+          ? { dateGte: getDaysAgoIsoDate(365) }
+          : { airDateGte: getDaysAgoIsoDate(730), airDateLte: today }),
+        minVotes: options.minVotes,
+      }),
+      page === 1 ? fetchTrending(mediaType, 'week', 1).catch(() => null) : Promise.resolve(null),
+    ]);
+
+    const trendingPaHits = (globalTrendingRes?.results ?? []).filter(
+      (item) =>
+        isStrictPunjabiMedia(item, mediaType) &&
+        (!options.genreId || !item.genreIds || item.genreIds.includes(options.genreId))
+    );
+
+    return {
+      ...discoverRes,
+      results: deduplicateMedia([...trendingPaHits, ...discoverRes.results]),
+    };
+  }
+
+  if (category === 'new' && !options.sortBy) {
+    return discoverMedia(mediaType, {
+      page,
+      genreId: options.genreId,
+      originalLanguage: 'pa',
+      sortBy: mediaType === 'movie' ? 'primary_release_date.desc' : 'first_air_date.desc',
+      dateLte: today,
+      minVotes: options.minVotes,
+    });
+  }
+
+  return discoverMedia(mediaType, {
+    page,
+    genreId: options.genreId,
+    originalLanguage: 'pa',
+    sortBy: options.sortBy ?? 'popularity.desc',
+    dateLte: today,
+    minVotes: options.minVotes,
+  });
 }
 
 export type PakistaniDramaCategory = 'trending' | 'new' | 'popular';

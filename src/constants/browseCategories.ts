@@ -3,6 +3,7 @@ import {
   fetchMoviesCategory,
   fetchNewReleases,
   fetchPakistaniDramas,
+  fetchPunjabiMedia,
   fetchTrending,
   fetchTvCategory,
   getTodayIsoDate,
@@ -17,7 +18,7 @@ export interface BrowseCategoryMeta {
   title: string;
   subtitle: string;
   mediaType: MediaType;
-  fixedLanguage?: 'en' | 'hi' | 'ur';
+  fixedLanguage?: 'en' | 'hi' | 'ur' | 'pa';
   fixedOriginCountry?: 'PK';
   defaultSort: BrowseSortOption;
 }
@@ -129,6 +130,60 @@ export const BROWSE_CATEGORIES: Record<BrowseCategoryId, BrowseCategoryMeta> = {
     fixedOriginCountry: 'PK',
     defaultSort: 'popular',
   },
+  'punjabi-trending-movies': {
+    id: 'punjabi-trending-movies',
+    title: 'Trending Punjabi Movies',
+    subtitle:
+      'Currently trending films whose original spoken language metadata on TMDB is Punjabi across India and Pakistan.',
+    mediaType: 'movie',
+    fixedLanguage: 'pa',
+    defaultSort: 'trending',
+  },
+  'punjabi-popular-movies': {
+    id: 'punjabi-popular-movies',
+    title: 'Popular Punjabi Movies',
+    subtitle:
+      'Popular films whose original spoken language metadata on TMDB is Punjabi across India and Pakistan.',
+    mediaType: 'movie',
+    fixedLanguage: 'pa',
+    defaultSort: 'popular',
+  },
+  'punjabi-new-movies': {
+    id: 'punjabi-new-movies',
+    title: 'New Punjabi Movies',
+    subtitle:
+      'Recently released original Punjabi-language films across India and Pakistan, newest first.',
+    mediaType: 'movie',
+    fixedLanguage: 'pa',
+    defaultSort: 'latest',
+  },
+  'punjabi-trending-tv': {
+    id: 'punjabi-trending-tv',
+    title: 'Trending Punjabi Series',
+    subtitle:
+      'Trending series whose original spoken language metadata on TMDB is Punjabi across India and Pakistan.',
+    mediaType: 'tv',
+    fixedLanguage: 'pa',
+    defaultSort: 'trending',
+  },
+  'punjabi-popular-tv': {
+    id: 'punjabi-popular-tv',
+    title: 'Popular Punjabi Series',
+    subtitle:
+      'Popular series whose original spoken language metadata on TMDB is Punjabi across India and Pakistan.',
+    mediaType: 'tv',
+    fixedLanguage: 'pa',
+    defaultSort: 'popular',
+  },
+  'punjabi-new-tv': {
+    id: 'punjabi-new-tv',
+    title: 'New Punjabi Series',
+    subtitle:
+      'Recently premiered original Punjabi-language series across India and Pakistan, newest first.',
+    mediaType: 'tv',
+    fixedLanguage: 'pa',
+    defaultSort: 'latest',
+  },
 };
 
 export async function fetchBrowseCategoryPage(
@@ -161,6 +216,24 @@ export async function fetchBrowseCategoryPage(
       });
     }
     return fetchPakistaniDramas('popular', { page, genreId });
+  }
+
+  if (meta.fixedLanguage === 'pa') {
+    if (sort === 'trending') {
+      return fetchPunjabiMedia(meta.mediaType, 'trending', { page, genreId });
+    }
+    if (sort === 'latest') {
+      return fetchPunjabiMedia(meta.mediaType, 'new', { page, genreId });
+    }
+    if (sort === 'top_rated') {
+      return fetchPunjabiMedia(meta.mediaType, 'popular', {
+        page,
+        genreId,
+        sortBy: 'vote_average.desc',
+        minVotes: meta.mediaType === 'movie' ? 5 : 1,
+      });
+    }
+    return fetchPunjabiMedia(meta.mediaType, 'popular', { page, genreId });
   }
 
   const effectiveLang = meta.fixedLanguage ?? (options.language && options.language !== 'all' ? options.language : null);

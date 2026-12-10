@@ -7,6 +7,7 @@ import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.media.AudioManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -91,7 +92,14 @@ class MainActivity : AppCompatActivity() {
     private var isIframeFocusedByRemote = false
 
     @Volatile
+    private var isIframeMenuOpen = false
+
+    @Volatile
     private var isMouseModeEnabled = false
+
+    private val audioManager: AudioManager? by lazy {
+        getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+    }
 
     private val heldPointerDirs = mutableSetOf<Int>()
     private var pointerHoldStartedAt = 0L
@@ -129,6 +137,14 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun setIframeFocused(focused: Boolean) {
             isIframeFocusedByRemote = focused
+            if (!focused) {
+                isIframeMenuOpen = false
+            }
+        }
+
+        @JavascriptInterface
+        fun setIframeMenuOpen(open: Boolean) {
+            isIframeMenuOpen = open
         }
 
         @JavascriptInterface
@@ -158,6 +174,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        volumeControlStream = AudioManager.STREAM_MUSIC
         applyOrientationForState()
         setContentView(R.layout.activity_main)
 
@@ -447,6 +464,7 @@ class MainActivity : AppCompatActivity() {
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
                 isIframeFocusedByRemote = false
+                isIframeMenuOpen = false
                 errorOverlay.visibility = View.GONE
                 injectTvFlagIfNeeded(view)
                 updateKeepScreenOn()
@@ -456,6 +474,7 @@ class MainActivity : AppCompatActivity() {
             override fun doUpdateVisitedHistory(view: WebView?, url: String?, isReload: Boolean) {
                 super.doUpdateVisitedHistory(view, url, isReload)
                 isIframeFocusedByRemote = false
+                isIframeMenuOpen = false
                 // Keep screen awake & button layout accurate across SPA route transitions (/watch/ <-> /)
                 updateKeepScreenOn()
                 updatePhoneControlsVisibility()
@@ -921,6 +940,10 @@ class MainActivity : AppCompatActivity() {
         customView = null
         customViewCallback = null
         webView.requestFocus()
+        webView.evaluateJavascript(
+            "window.dispatchEvent(new CustomEvent('marquee:sync-player-focus'));",
+            null
+        )
 
         applyOrientationForState()
         applySystemUiMode()
@@ -949,8 +972,16 @@ class MainActivity : AppCompatActivity() {
                     customView != null -> {
                         exitHtmlFullscreen()
                     }
+                    isIframeFocusedByRemote && isIframeMenuOpen -> {
+                        webView.requestFocus()
+                        webView.evaluateJavascript(
+                            "window.dispatchEvent(new CustomEvent('marquee:close-player-menu'));",
+                            null
+                        )
+                    }
                     isIframeFocusedByRemote -> {
                         isIframeFocusedByRemote = false
+                        isIframeMenuOpen = false
                         webView.requestFocus()
                         webView.evaluateJavascript(
                             "window.dispatchEvent(new CustomEvent('marquee:exit-player-focus'));",
@@ -983,7 +1014,47 @@ class MainActivity : AppCompatActivity() {
         })
     }
 
+    private fun handleHardwareVolumeKey(event: KeyEvent): Boolean {
+        if (isNativeOverlayVisible()) return false
+        val am = audioManager ?: return false
+        // On HDMI-CEC / IR TV-controlled Fire TVs, volume is fixed at the Android stream layer
+        // and Fire OS handles volume keys natively; only intervene when Android stream volume is adjustable.
+        if (am.isVolumeFixed) return false
+
+        when (event.keyCode) {
+            KeyEvent.KEYCODE_VOLUME_UP -> {
+                if (event.action == KeyEvent.ACTION_DOWN) {
+                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
+                }
+                return true
+            }
+            KeyEvent.KEYCODE_VOLUME_DOWN -> {
+                if (event.action == KeyEvent.ACTION_DOWN) {
+                    am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_LOWER, AudioManager.FLAG_SHOW_UI)
+                }
+                return true
+            }
+            KeyEvent.KEYCODE_VOLUME_MUTE -> {
+                if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                        am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_TOGGLE_MUTE, AudioManager.FLAG_SHOW_UI)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        val nextMuted = !am.isStreamMute(AudioManager.STREAM_MUSIC)
+                        @Suppress("DEPRECATION")
+                        am.setStreamMute(AudioManager.STREAM_MUSIC, nextMuted)
+                    }
+                }
+                return true
+            }
+            else -> return false
+        }
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (handleHardwareVolumeKey(event)) {
+            return true
+        }
         if (isTvDevice && isMouseModeEnabled && !isNativeOverlayVisible()) {
             when (event.keyCode) {
                 KeyEvent.KEYCODE_DPAD_UP,
@@ -1144,6 +1215,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
+        volumeControlStream = AudioManager.STREAM_MUSIC
         webView.onResume()
         applyOrientationForState()
         applySystemUiMode()

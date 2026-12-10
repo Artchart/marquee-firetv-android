@@ -162,7 +162,7 @@ export function PlayerSourceVariants({
           </div>
           <div
             data-tv-row="remote-playback-controls"
-            className="flex items-center gap-2 overflow-x-auto no-scrollbar py-2.5 px-2 -mx-2"
+            className="flex items-center gap-2 overflow-x-auto no-scrollbar py-3 px-2 -mx-2"
           >
             {onRemotePlayPause && (
               <button
@@ -281,7 +281,7 @@ export function PlayerSourceVariants({
               role="radiogroup"
               aria-label={`${providerName} server selection`}
               data-tv-row="provider-servers"
-              className="flex items-center gap-2 overflow-x-auto no-scrollbar py-2.5 px-2 -mx-2"
+              className="flex items-center gap-2 overflow-x-auto no-scrollbar py-3 px-2 -mx-2"
             >
               {providerServerOptions.map((opt) => {
                 const active = activeProviderServer === opt.value;
@@ -322,7 +322,7 @@ export function PlayerSourceVariants({
           </div>
           <div
             data-tv-row="audio-tracks"
-            className="flex items-center gap-2 overflow-x-auto no-scrollbar py-2.5 px-2 -mx-2"
+            className="flex items-center gap-2 overflow-x-auto no-scrollbar py-3 px-2 -mx-2"
           >
             {audios.map((track) => {
               const active = isMatchingValue(activeAudioValue, track.value);
@@ -355,7 +355,7 @@ export function PlayerSourceVariants({
           </div>
           <div
             data-tv-row="subtitle-tracks"
-            className="flex items-center gap-2 overflow-x-auto no-scrollbar py-2.5 px-2 -mx-2"
+            className="flex items-center gap-2 overflow-x-auto no-scrollbar py-3 px-2 -mx-2"
           >
             {remoteControls.subtitles.map((sub) => {
               const active = isMatchingValue(remoteControls.activeSubtitleValue, sub.value);
@@ -388,7 +388,7 @@ export function PlayerSourceVariants({
           </div>
           <div
             data-tv-row="quality-options"
-            className="flex items-center gap-2 overflow-x-auto no-scrollbar py-2.5 px-2 -mx-2"
+            className="flex items-center gap-2 overflow-x-auto no-scrollbar py-3 px-2 -mx-2"
           >
             {remoteControls.qualities.map((q) => {
               const active = isMatchingValue(remoteControls.activeQualityValue, q.value);
@@ -421,7 +421,7 @@ export function PlayerSourceVariants({
           </div>
           <div
             data-tv-row="source-versions"
-            className="flex items-center gap-2 overflow-x-auto no-scrollbar py-2.5 px-2 -mx-2"
+            className="flex items-center gap-2 overflow-x-auto no-scrollbar py-3 px-2 -mx-2"
           >
             {sources.map((src) => {
               const active = isMatchingValue(activeSourceValue, src.value);
@@ -458,7 +458,7 @@ export function PlayerSourceVariants({
           </div>
           <div
             data-tv-row="mirror-servers"
-            className="flex items-center gap-2 overflow-x-auto no-scrollbar py-2.5 px-2 -mx-2"
+            className="flex items-center gap-2 overflow-x-auto no-scrollbar py-3 px-2 -mx-2"
           >
             {usableServers.map((srv) => {
               const active = isMatchingValue(activeServerValue, srv.value);

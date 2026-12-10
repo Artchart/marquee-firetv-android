@@ -8,6 +8,7 @@ import {
   fetchMoviesCategory,
   fetchNewReleases,
   fetchPakistaniDramas,
+  fetchPunjabiMedia,
   fetchTrending,
   fetchTvCategory,
   getTodayIsoDate,
@@ -115,6 +116,12 @@ interface HomeData {
   pakistaniTrending: MediaSummary[];
   pakistaniNew: MediaSummary[];
   pakistaniPopular: MediaSummary[];
+  punjabiTrendingMovies: MediaSummary[];
+  punjabiPopularMovies: MediaSummary[];
+  punjabiNewMovies: MediaSummary[];
+  punjabiTrendingTv: MediaSummary[];
+  punjabiPopularTv: MediaSummary[];
+  punjabiNewTv: MediaSummary[];
   englishMovies: MediaSummary[];
   hindiMovies: MediaSummary[];
   englishTv: MediaSummary[];
@@ -188,6 +195,12 @@ export function HomePage({
         pakistaniTrendingRes,
         pakistaniNewRes,
         pakistaniPopularRes,
+        punjabiTrendingMoviesRes,
+        punjabiPopularMoviesRes,
+        punjabiNewMoviesRes,
+        punjabiTrendingTvRes,
+        punjabiPopularTvRes,
+        punjabiNewTvRes,
         englishMoviesRes,
         hindiMoviesRes,
         englishTvRes,
@@ -205,6 +218,12 @@ export function HomePage({
         fetchPakistaniDramas('trending', { page: 1 }),
         fetchPakistaniDramas('new', { page: 1 }),
         fetchPakistaniDramas('popular', { page: 1 }),
+        fetchPunjabiMedia('movie', 'trending', { page: 1 }),
+        fetchPunjabiMedia('movie', 'popular', { page: 1 }),
+        fetchPunjabiMedia('movie', 'new', { page: 1 }),
+        fetchPunjabiMedia('tv', 'trending', { page: 1 }),
+        fetchPunjabiMedia('tv', 'popular', { page: 1 }),
+        fetchPunjabiMedia('tv', 'new', { page: 1 }),
         discoverMedia('movie', {
           originalLanguage: 'en',
           sortBy: 'popularity.desc',
@@ -246,6 +265,12 @@ export function HomePage({
         pakistaniTrending: pakistaniTrendingRes.results,
         pakistaniNew: pakistaniNewRes.results,
         pakistaniPopular: pakistaniPopularRes.results,
+        punjabiTrendingMovies: punjabiTrendingMoviesRes.results,
+        punjabiPopularMovies: punjabiPopularMoviesRes.results,
+        punjabiNewMovies: punjabiNewMoviesRes.results,
+        punjabiTrendingTv: punjabiTrendingTvRes.results,
+        punjabiPopularTv: punjabiPopularTvRes.results,
+        punjabiNewTv: punjabiNewTvRes.results,
         englishMovies: englishMoviesRes.results,
         hindiMovies: hindiMoviesRes.results,
         englishTv: englishTvRes.results,
@@ -747,6 +772,98 @@ export function HomePage({
             </div>
           )}
         </section>
+
+        {/* Punjabi Movies */}
+        {(data.punjabiTrendingMovies.length > 0 ||
+          data.punjabiPopularMovies.length > 0 ||
+          data.punjabiNewMovies.length > 0) && (
+          <section className="tv-home-section-wrap pt-6 pb-2" aria-labelledby="home-punjabi-movies-heading">
+            <div className="tv-home-section-inner max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 mb-2">
+              <h2
+                id="home-punjabi-movies-heading"
+                className="tv-section-title font-display text-xl sm:text-2xl font-extrabold tracking-tight text-white"
+              >
+                Punjabi Movies
+              </h2>
+              <p className="tv-section-subtitle mt-1 text-xs sm:text-sm text-zinc-400">
+                Original Punjabi-language cinema from India and Pakistan.
+              </p>
+            </div>
+
+            {renderMediaRow(
+              'pa-trending-movies',
+              'Trending Punjabi Movies',
+              data.punjabiTrendingMovies,
+              { view: 'browse', category: 'punjabi-trending-movies' },
+              'Currently trending original Punjabi-language films',
+              { eyebrow: 'India & Pakistan · Punjabi' }
+            )}
+
+            {renderMediaRow(
+              'pa-popular-movies',
+              'Popular Punjabi Movies',
+              data.punjabiPopularMovies,
+              { view: 'browse', category: 'punjabi-popular-movies' },
+              'Most popular original Punjabi-language films',
+              { eyebrow: 'India & Pakistan · Punjabi' }
+            )}
+
+            {renderMediaRow(
+              'pa-new-movies',
+              'New Punjabi Movies',
+              data.punjabiNewMovies,
+              { view: 'browse', category: 'punjabi-new-movies' },
+              'Recently released original Punjabi-language films',
+              { eyebrow: 'India & Pakistan · Punjabi' }
+            )}
+          </section>
+        )}
+
+        {/* Punjabi Series */}
+        {(data.punjabiTrendingTv.length > 0 ||
+          data.punjabiPopularTv.length > 0 ||
+          data.punjabiNewTv.length > 0) && (
+          <section className="tv-home-section-wrap pt-6 pb-2" aria-labelledby="home-punjabi-series-heading">
+            <div className="tv-home-section-inner max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 mb-2">
+              <h2
+                id="home-punjabi-series-heading"
+                className="tv-section-title font-display text-xl sm:text-2xl font-extrabold tracking-tight text-white"
+              >
+                Punjabi Series
+              </h2>
+              <p className="tv-section-subtitle mt-1 text-xs sm:text-sm text-zinc-400">
+                Original Punjabi-language series from India and Pakistan.
+              </p>
+            </div>
+
+            {renderMediaRow(
+              'pa-trending-tv',
+              'Trending Punjabi Series',
+              data.punjabiTrendingTv,
+              { view: 'browse', category: 'punjabi-trending-tv' },
+              'Currently trending original Punjabi-language series',
+              { eyebrow: 'India & Pakistan · Punjabi' }
+            )}
+
+            {renderMediaRow(
+              'pa-popular-tv',
+              'Popular Punjabi Series',
+              data.punjabiPopularTv,
+              { view: 'browse', category: 'punjabi-popular-tv' },
+              'Most popular original Punjabi-language series',
+              { eyebrow: 'India & Pakistan · Punjabi' }
+            )}
+
+            {renderMediaRow(
+              'pa-new-tv',
+              'New Punjabi Series',
+              data.punjabiNewTv,
+              { view: 'browse', category: 'punjabi-new-tv' },
+              'Recently premiered original Punjabi-language series',
+              { eyebrow: 'India & Pakistan · Punjabi' }
+            )}
+          </section>
+        )}
 
         {/* 5. Browse by Genre */}
         {activeGenres.length > 0 && (

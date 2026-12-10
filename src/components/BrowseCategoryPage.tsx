@@ -139,6 +139,7 @@ export function BrowseCategoryPage({
 
   const showTrendingSort =
     meta.fixedOriginCountry === 'PK' ||
+    meta.fixedLanguage === 'pa' ||
     (meta.defaultSort === 'trending' && !meta.fixedLanguage && selectedGenre === null && language === 'all');
 
   const sortOptions: Array<{ id: BrowseSortOption; label: string }> = [
@@ -233,7 +234,11 @@ export function BrowseCategoryPage({
               <>
                 Filtered by original language:{' '}
                 <span className="text-zinc-200 font-medium">
-                  {meta.fixedLanguage === 'hi' ? 'Hindi (hi)' : 'English (en)'}
+                  {meta.fixedLanguage === 'hi'
+                    ? 'Hindi (hi)'
+                    : meta.fixedLanguage === 'pa'
+                      ? 'Punjabi (pa) · India & Pakistan'
+                      : 'English (en)'}
                 </span>
               </>
             )}

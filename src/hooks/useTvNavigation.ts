@@ -696,6 +696,10 @@ export function useTvNavigation({
 
       // Center / OK / Select remote activation
       if (isSelectKey(e)) {
+        if (e.repeat) {
+          e.preventDefault();
+          return;
+        }
         userInteractedOnRouteRef.current = true;
         enableTvMode();
         const allElements = getAllNavigableElements();

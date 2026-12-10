@@ -182,6 +182,7 @@ export function VideoPlayer({
   const errorActionsRef = useRef<HTMLDivElement>(null);
   const overlayPrimaryRef = useRef<HTMLButtonElement>(null);
   const hasAutoFocusedPlayerRef = useRef<string | null>(null);
+  const iframeMenuOpenRef = useRef(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [playerFrameActive, setPlayerFrameActive] = useState(false);
   const { mode: remoteControlMode, toggleMode: toggleRemoteControlMode } = useRemoteControlMode();
@@ -285,7 +286,9 @@ export function VideoPlayer({
 
   const exitPlayerFrameControl = useCallback(() => {
     iframeRef.current?.blur();
+    iframeMenuOpenRef.current = false;
     setPlayerFrameActive(false);
+    window.MarqueeNative?.setIframeMenuOpen?.(false);
     window.MarqueeNative?.setIframeFocused?.(false);
     window.requestAnimationFrame(() => {
       // Back from the video lands on the remote bar just below it (when shown)
@@ -300,7 +303,9 @@ export function VideoPlayer({
     window.MarqueeNative?.setIframeFocused?.(true);
     window.requestAnimationFrame(() => {
       iframeRef.current?.focus({ preventScroll: true });
-      playerContainerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      if (!isTvEnvironment()) {
+        playerContainerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      }
     });
   }, [playerUrl, playbackError]);
 
@@ -331,12 +336,21 @@ export function VideoPlayer({
   const tvWatchMode = useMemo(() => isTvEnvironment(), []);
   const [tvMenuOpen, setTvMenuOpen] = useState(false);
 
+  const sendBridgeCommand = useCallback((action: string, value?: number | boolean) => {
+    iframeRef.current?.contentWindow?.postMessage({ __mq: 'cmd', action, value }, '*');
+  }, []);
+
   const openTvMenu = useCallback(() => {
+    if (iframeMenuOpenRef.current) {
+      sendBridgeCommand('close-menu');
+    }
     iframeRef.current?.blur();
+    iframeMenuOpenRef.current = false;
     setPlayerFrameActive(false);
+    window.MarqueeNative?.setIframeMenuOpen?.(false);
     window.MarqueeNative?.setIframeFocused?.(false);
     setTvMenuOpen(true);
-  }, []);
+  }, [sendBridgeCommand]);
 
   const closeTvMenu = useCallback(
     (resume: boolean) => {
@@ -351,16 +365,59 @@ export function VideoPlayer({
   useEffect(() => {
     window.MarqueeNative?.setIframeFocused?.(playerFrameActive);
     return () => {
+      window.MarqueeNative?.setIframeMenuOpen?.(false);
       window.MarqueeNative?.setIframeFocused?.(false);
     };
   }, [playerFrameActive]);
 
+  // Track whether an in-player settings/CC/quality menu is currently open inside the iframe
   useEffect(() => {
+    iframeMenuOpenRef.current = false;
+    window.MarqueeNative?.setIframeMenuOpen?.(false);
+    const onUiState = (event: MessageEvent) => {
+      const msg = event.data as Record<string, unknown> | null;
+      if (!msg || typeof msg !== 'object' || msg.__mq !== 'ui-state') return;
+      const menuOpen = Boolean(msg.menuOpen);
+      iframeMenuOpenRef.current = menuOpen;
+      window.MarqueeNative?.setIframeMenuOpen?.(menuOpen);
+    };
+    window.addEventListener('message', onUiState);
+    return () => {
+      window.removeEventListener('message', onUiState);
+      iframeMenuOpenRef.current = false;
+      window.MarqueeNative?.setIframeMenuOpen?.(false);
+    };
+  }, [selectedProvider.id, playerUrl, playerReloadKey]);
+
+  const [bridgeState, setBridgeState] = useState<{
+    paused: boolean;
+    muted: boolean;
+    volume: number;
+  } | null>(null);
+
+  useEffect(() => {
+    const handleClosePlayerMenu = () => {
+      sendBridgeCommand('close-menu');
+    };
+    const handleSyncPlayerFocus = () => {
+      if (tvWatchMode && !tvMenuOpen && !playbackError && playerUrl && remoteControlMode === 'button') {
+        enterPlayerFrameControl();
+      }
+    };
     const handleBeforeBack = (e: Event) => {
+      if (iframeMenuOpenRef.current) {
+        e.preventDefault();
+        sendBridgeCommand('close-menu');
+        return;
+      }
       if (tvWatchMode) {
         // Menu open: it handles submenu Back itself; on its top level Back leaves the player
         if (tvMenuOpen || e.defaultPrevented) return;
-        if (playerFrameActive || document.activeElement === iframeRef.current) {
+        if (
+          playerFrameActive ||
+          document.activeElement === iframeRef.current ||
+          (!playbackError && Boolean(playerUrl))
+        ) {
           e.preventDefault();
           openTvMenu();
         }
@@ -399,6 +456,21 @@ export function VideoPlayer({
         return;
       }
 
+      if (selectedProvider.id !== 'vidrift' && bridgeState) {
+        e.preventDefault();
+        if (action === 'forward') {
+          sendBridgeCommand('seek', 10);
+          return;
+        }
+        if (action === 'rewind') {
+          sendBridgeCommand('seek', -10);
+          return;
+        }
+        setBridgeState((prev) => (prev ? { ...prev, paused: !prev.paused } : prev));
+        sendBridgeCommand('toggle');
+        return;
+      }
+
       if (!playerFrameActive && playerUrl && !playbackError) {
         const video = playerContainerRef.current?.querySelector('video');
         if (!video) {
@@ -406,10 +478,14 @@ export function VideoPlayer({
         }
       }
     };
+    window.addEventListener('marquee:close-player-menu', handleClosePlayerMenu);
+    window.addEventListener('marquee:sync-player-focus', handleSyncPlayerFocus);
     window.addEventListener('marquee:before-back', handleBeforeBack);
     window.addEventListener('marquee:exit-player-focus', handleNativeExit);
     window.addEventListener('marquee:media-action', handleMediaAction);
     return () => {
+      window.removeEventListener('marquee:close-player-menu', handleClosePlayerMenu);
+      window.removeEventListener('marquee:sync-player-focus', handleSyncPlayerFocus);
       window.removeEventListener('marquee:before-back', handleBeforeBack);
       window.removeEventListener('marquee:exit-player-focus', handleNativeExit);
       window.removeEventListener('marquee:media-action', handleMediaAction);
@@ -421,10 +497,13 @@ export function VideoPlayer({
     playerFrameActive,
     playerUrl,
     playbackError,
+    remoteControlMode,
     selectedProvider.id,
     vidriftStateReady,
     vidriftPaused,
+    bridgeState,
     sendVidriftCommand,
+    sendBridgeCommand,
     exitPlayerFrameControl,
     enterPlayerFrameControl,
   ]);
@@ -853,11 +932,6 @@ export function VideoPlayer({
 
   // Fire TV app bridge (assets/marquee_frame.js runs inside every player frame): reports
   // playback state and accepts play/pause/seek/mute commands for any provider.
-  const [bridgeState, setBridgeState] = useState<{
-    paused: boolean;
-    muted: boolean;
-    volume: number;
-  } | null>(null);
   useEffect(() => {
     setBridgeState(null);
     if (selectedProvider.id === 'vidrift') return;
@@ -879,10 +953,6 @@ export function VideoPlayer({
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
   }, [selectedProvider.id, playerUrl, playerReloadKey]);
-
-  const sendBridgeCommand = useCallback((action: string, value?: number | boolean) => {
-    iframeRef.current?.contentWindow?.postMessage({ __mq: 'cmd', action, value }, '*');
-  }, []);
 
   const bridgeRemoteControls: RemotePlayerControlState | null = bridgeState
     ? {
@@ -1438,11 +1508,13 @@ export function VideoPlayer({
       }
     }
 
-    // Volume: VidRift through its API, every other provider through the in-player remote bridge
-    {
-      const isVidrift = selectedProvider.id === 'vidrift' && vidriftStateReady;
-      const muted = isVidrift ? vidriftMuted : bridgeState?.muted ?? false;
-      const level = isVidrift ? vidriftVolume : bridgeState?.volume ?? 1;
+    // Volume: only expose in-player Volume when a real player API or native bridge reports state
+    const isVidriftVolumeReady = selectedProvider.id === 'vidrift' && vidriftStateReady;
+    const hasBridgeVolume = selectedProvider.id !== 'vidrift' && bridgeState !== null;
+    if (isVidriftVolumeReady || hasBridgeVolume) {
+      const isVidrift = isVidriftVolumeReady;
+      const muted = isVidrift ? vidriftMuted : bridgeState!.muted;
+      const level = isVidrift ? vidriftVolume : bridgeState!.volume;
       const pct = Math.round(level * 100);
       const setLevel = (next: number) => {
         if (isVidrift) {
