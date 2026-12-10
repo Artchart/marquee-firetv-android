@@ -83,6 +83,22 @@ html[data-tv-nav="true"] [data-tv-card="true"] > button:focus {
   box-shadow: none !important;
 }
 
+/* Fire TV video frame: nothing may paint over or clip embedded video, or the TV shows
+   audio over a black picture. No rounded clipping, shadows, or rings on the frame/iframe. */
+html[data-tv-device="true"] .tv-video-frame {
+  border-radius: 0 !important;
+  overflow: visible !important;
+  box-shadow: none !important;
+  transition: none !important;
+}
+
+html[data-tv-device="true"] .tv-video-frame iframe:focus {
+  box-shadow: none !important;
+  outline: 3px solid #e50914 !important;
+  outline-offset: 3px;
+  z-index: auto;
+}
+
 /* Compact Television Homepage Layout (Fire TV / Android TV only) */
 html[data-tv-device="true"][data-tv-nav="true"] button,
 html[data-tv-device="true"][data-tv-nav="true"] a,

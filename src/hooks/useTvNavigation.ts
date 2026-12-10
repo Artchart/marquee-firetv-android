@@ -52,6 +52,43 @@ function getAllNavigableElements(): HTMLElement[] {
   return nodes.filter(isElementNavigable);
 }
 
+function isInNavChrome(el: HTMLElement): boolean {
+  return Boolean(el.closest('header') || el.closest('[data-tv-bottom-nav="true"]'));
+}
+
+/**
+ * Default remote focus for a page: the page's own autofocus target, else its top-most
+ * content control. The bottom nav bar is never a default; the top navbar only when asked
+ * (used once the page has had time to render and still has no content controls).
+ */
+function findDefaultFocusTarget(
+  options: { requireAutofocus?: boolean; allowHeader?: boolean } = {}
+): HTMLElement | null {
+  const all = getAllNavigableElements();
+  const content = all.filter((el) => !isInNavChrome(el));
+
+  const autofocus = content.find((el) => el.dataset.tvAutofocus === 'true');
+  if (autofocus) return autofocus;
+  if (options.requireAutofocus) return null;
+
+  let best: HTMLElement | null = null;
+  let bestTop = Number.POSITIVE_INFINITY;
+  let bestLeft = Number.POSITIVE_INFINITY;
+  for (const el of content) {
+    const rect = el.getBoundingClientRect();
+    const top = Math.round(rect.top + window.scrollY);
+    if (top < bestTop - 4 || (Math.abs(top - bestTop) <= 4 && rect.left < bestLeft)) {
+      best = el;
+      bestTop = top;
+      bestLeft = rect.left;
+    }
+  }
+  if (best) return best;
+
+  if (!options.allowHeader) return null;
+  return all.find((el) => Boolean(el.closest('header'))) ?? null;
+}
+
 function getDirectionFromKey(e: KeyboardEvent): Direction | null {
   switch (e.key) {
     case 'ArrowUp':
@@ -391,10 +428,7 @@ function findInitialFocusElement(
     }
   }
 
-  const initial =
-    allElements.find((el) => el.dataset.tvAutofocus === 'true') ||
-    allElements.find((el) => !el.closest('header')) ||
-    allElements[0];
+  const initial = findDefaultFocusTarget({ allowHeader: true }) || allElements[0];
   return { element: initial, shouldScroll: true };
 }
 
@@ -446,8 +480,7 @@ export function useTvNavigation({
       const active = document.activeElement as HTMLElement | null;
       if (!active || active === document.body) {
         const fallback =
-          document.querySelector<HTMLElement>('[data-tv-autofocus="true"]') ||
-          getAllNavigableElements().find((el) => !el.closest('header'));
+          findDefaultFocusTarget({ allowHeader: true });
         if (fallback && isElementNavigable(fallback)) {
           fallback.focus({ preventScroll: true });
         }
@@ -465,8 +498,7 @@ export function useTvNavigation({
         const active = document.activeElement as HTMLElement | null;
         if (!active || active === document.body) {
           const target =
-            document.querySelector<HTMLElement>('[data-tv-autofocus="true"]') ||
-            getAllNavigableElements().find((el) => !el.closest('header'));
+            findDefaultFocusTarget({ allowHeader: true });
           if (target && isElementNavigable(target)) {
             target.focus({ preventScroll: true });
           }
@@ -505,6 +537,11 @@ export function useTvNavigation({
     const savedKey =
       navDirection === 'pop' ? focusHistoryMapRef.current.get(routeKey) ?? null : null;
 
+    const routeStartedAt = performance.now();
+
+    // allowFallback=false: only the saved focus target (Back navigation restores it).
+    // Early on, wait for the page's autofocus control; later accept its top-most control;
+    // only after ~2.5s with no page content, fall back to the top navbar (never bottom nav).
     const tryFocusTarget = (allowFallback: boolean): boolean => {
       if (userInteractedOnRouteRef.current) return true;
 
@@ -523,10 +560,12 @@ export function useTvNavigation({
 
       if (!allowFallback) return false;
 
-      const target =
-        document.querySelector<HTMLElement>('[data-tv-autofocus="true"]') ||
-        getAllNavigableElements().find((el) => !el.closest('header'));
-      if (target && isElementNavigable(target)) {
+      const elapsed = performance.now() - routeStartedAt;
+      const target = findDefaultFocusTarget({
+        requireAutofocus: elapsed < 350,
+        allowHeader: elapsed >= 2400,
+      });
+      if (target) {
         target.focus({ preventScroll: true });
         scrollFocusedIntoView(target);
         return true;
@@ -541,7 +580,7 @@ export function useTvNavigation({
     let settled = false;
     const observer = new MutationObserver(() => {
       if (settled) return;
-      if (tryFocusTarget(false)) {
+      if (tryFocusTarget(!savedKey || performance.now() - routeStartedAt >= 950)) {
         settled = true;
         observer.disconnect();
       }
@@ -556,18 +595,24 @@ export function useTvNavigation({
         }
       }, 80),
       window.setTimeout(() => {
-        if (!settled && tryFocusTarget(false)) {
+        if (!settled && tryFocusTarget(!savedKey)) {
           settled = true;
           observer.disconnect();
         }
-      }, 350),
+      }, 360),
+      window.setTimeout(() => {
+        if (!settled && tryFocusTarget(true)) {
+          settled = true;
+          observer.disconnect();
+        }
+      }, 950),
       window.setTimeout(() => {
         if (!settled) {
           tryFocusTarget(true);
           settled = true;
           observer.disconnect();
         }
-      }, 950),
+      }, 2500),
     ];
 
     return () => {

@@ -18,7 +18,6 @@ import type { PlayerTrackOption, RemotePlayerControlState } from './PlayerSource
 
 type Direction = 'up' | 'down' | 'left' | 'right';
 
-const AUTO_HIDE_MS = 5000;
 const SEEK_COMMIT_DELAY_MS = 400;
 const REPEAT_THROTTLE_MS = 160;
 
@@ -102,8 +101,6 @@ function activeLabel(
 }
 
 interface TvPlayerOverlayProps {
-  title: string;
-  subtitle?: string;
   controls: RemotePlayerControlState;
   audios: PlayerTrackOption[];
   activeAudioValue: string | number | null;
@@ -124,17 +121,16 @@ interface TvPlayerOverlayProps {
 }
 
 /**
- * TV-style on-video control bar for providers with a documented control API (VidRift).
+ * TV remote control bar rendered BELOW the video, never on top of it (Fire TV can show a
+ * black picture when page elements are layered over embedded video).
  *
  * Remote (Button Mode):
- *  - OK: play / pause            - Left / Right: seek 10s (hold for 30s steps)
- *  - Up: seek bar                - Down (fullscreen): hide controls
- *  - Any key brings the controls back; they auto-hide while playing.
- * Mouse Mode: the bar stays visible and every control is a plain clickable button.
+ *  - Seek bar focused: Left / Right skip 10s (hold for 30s steps), OK play / pause
+ *  - Buttons: Left / Right move between buttons, Up goes to the seek bar
+ *  - Fullscreen (video only on screen): OK play / pause, Left / Right skip, Back exits
+ * Mouse Mode: every control is a plain clickable button.
  */
 export function TvPlayerOverlay({
-  title,
-  subtitle,
   controls,
   audios,
   activeAudioValue,
@@ -154,9 +150,6 @@ export function TvPlayerOverlay({
 }: TvPlayerOverlayProps) {
   const rootRef = useRef<HTMLDivElement>(null);
   const sliderRef = useRef<HTMLDivElement>(null);
-  const [visible, setVisible] = useState(true);
-  const visibleRef = useRef(true);
-  const hideTimerRef = useRef<number | null>(null);
 
   const pendingSeekRef = useRef(0);
   const seekTimerRef = useRef<number | null>(null);
@@ -182,44 +175,19 @@ export function TvPlayerOverlay({
     return () => window.removeEventListener('message', onMessage);
   }, [progressOrigin]);
 
+  useEffect(
+    () => () => {
+      if (seekTimerRef.current !== null) window.clearTimeout(seekTimerRef.current);
+    },
+    []
+  );
+
   const seekNow = useCallback(
     (seconds: number) => {
       setCurrentTime((t) => Math.max(0, t + seconds));
       onSeek(seconds);
     },
     [onSeek]
-  );
-
-  const setShown = useCallback((next: boolean) => {
-    visibleRef.current = next;
-    setVisible(next);
-  }, []);
-
-  const clearHideTimer = () => {
-    if (hideTimerRef.current !== null) {
-      window.clearTimeout(hideTimerRef.current);
-      hideTimerRef.current = null;
-    }
-  };
-
-  // Show controls and (re)start the auto-hide countdown while playing in Button Mode
-  const poke = useCallback(() => {
-    setShown(true);
-    clearHideTimer();
-    if (controls.paused || inputMode === 'mouse') return;
-    hideTimerRef.current = window.setTimeout(() => setShown(false), AUTO_HIDE_MS);
-  }, [controls.paused, inputMode, setShown]);
-
-  useEffect(() => {
-    poke();
-    return clearHideTimer;
-  }, [poke]);
-
-  useEffect(
-    () => () => {
-      if (seekTimerRef.current !== null) window.clearTimeout(seekTimerRef.current);
-    },
-    []
   );
 
   // Accumulate rapid / held seek presses into one command so the provider isn't flooded
@@ -257,16 +225,13 @@ export function TvPlayerOverlay({
       const ok = isOkKey(e);
       if (!dir && !ok) return;
 
-      const wasVisible = visibleRef.current;
-      poke();
-
       const consume = () => {
         e.preventDefault();
         e.stopImmediatePropagation();
       };
 
-      // Controls hidden: keys act directly on playback (classic TV player behaviour)
-      if (!wasVisible) {
+      // Fullscreen shows only the video: keys act on playback directly
+      if (document.fullscreenElement) {
         consume();
         if (dir === 'left' || dir === 'right') {
           queueSeek(dir === 'left' ? -1 : 1, e.repeat);
@@ -276,45 +241,31 @@ export function TvPlayerOverlay({
         return;
       }
 
-      const onSlider = active === sliderRef.current;
-
-      if (onSlider) {
+      if (active === sliderRef.current) {
         if (dir === 'left' || dir === 'right') {
           consume();
           queueSeek(dir === 'left' ? -1 : 1, e.repeat);
-          return;
-        }
-        if (ok) {
+        } else if (ok) {
           consume();
           if (!e.repeat) onPlayPause();
-          return;
-        }
-        if (dir === 'down') {
+        } else if (dir === 'down') {
           consume();
           primaryButtonRef.current?.focus({ preventScroll: true });
-          return;
         }
-        // Up from the seek bar: stay put in fullscreen, otherwise leave the overlay normally
-        if (dir === 'up' && controls.isFullscreen) consume();
+        // Up leaves the bar via normal page navigation
         return;
       }
 
       if (dir === 'up') {
         consume();
         sliderRef.current?.focus({ preventScroll: true });
-        return;
       }
-
-      if (dir === 'down' && controls.isFullscreen) {
-        consume();
-        clearHideTimer();
-        setShown(false);
-      }
+      // Left/Right/Down/OK on buttons: normal page navigation and button press
     };
 
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [inputMode, poke, queueSeek, onPlayPause, controls.isFullscreen, primaryButtonRef, setShown]);
+  }, [inputMode, queueSeek, onPlayPause, primaryButtonRef]);
 
   const safeDuration = duration > 0 ? duration : 0;
   const previewTime = safeDuration
@@ -325,20 +276,15 @@ export function TvPlayerOverlay({
   const hasSubtitles = controls.subtitles.length > 1;
   const hasQualities = controls.qualities.length > 1;
   const hasAudios = audios.length > 1;
-  const big = controls.isFullscreen;
 
-  const btn = `${big ? 'h-14 px-5 text-base' : 'h-12 px-4 text-sm'} rounded-full bg-white/12 hover:bg-white/22 border border-white/15 text-white font-semibold inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer transition-colors`;
-  const icon = big ? 'w-6 h-6 shrink-0' : 'w-5 h-5 shrink-0';
+  const btn =
+    'h-12 px-4 rounded-full bg-white/10 hover:bg-white/20 border border-white/15 text-white text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer';
+  const icon = 'w-5 h-5 shrink-0';
 
   return (
     <div
       ref={rootRef}
-      onFocusCapture={poke}
-      onPointerMove={poke}
-      onPointerDown={poke}
-      className={`absolute inset-x-0 bottom-0 z-30 bg-gradient-to-t from-black/95 via-black/70 to-transparent ${
-        big ? 'px-10 pb-8 pt-24' : 'px-4 sm:px-6 pb-4 pt-16'
-      } ${visible ? 'opacity-100' : 'opacity-0'}`}
+      className="mt-3 rounded-xl bg-[#111116] border border-white/8 px-4 sm:px-5 py-3"
     >
       {notice && (
         <div className="mb-3 rounded-lg bg-amber-500/15 border border-amber-500/35 px-3 py-2 text-sm text-amber-100 flex items-center justify-between gap-3">
@@ -356,26 +302,9 @@ export function TvPlayerOverlay({
         </div>
       )}
 
-      <div className="flex items-end justify-between gap-4 mb-2">
-        <div className="min-w-0">
-          <p className={`${big ? 'text-2xl' : 'text-base'} font-bold text-white truncate`}>{title}</p>
-          {subtitle && (
-            <p className={`${big ? 'text-base' : 'text-xs'} text-zinc-300 truncate`}>{subtitle}</p>
-          )}
-        </div>
-        {pendingSeek !== 0 && (
-          <span
-            className={`${big ? 'text-xl' : 'text-sm'} font-bold text-white bg-[#E50914] rounded-full px-3 py-1 tabular-nums shrink-0`}
-          >
-            {pendingSeek > 0 ? '+' : '−'}
-            {formatTime(Math.abs(pendingSeek))}
-          </span>
-        )}
-      </div>
-
-      {/* Seek bar: focus it with Up, then Left/Right to scrub */}
-      <div data-tv-row="player-overlay-seek" className="flex items-center gap-3 mb-3">
-        <span className={`${big ? 'text-base' : 'text-xs'} text-zinc-200 tabular-nums w-16 text-right`}>
+      {/* Seek bar: Left/Right skip while focused */}
+      <div data-tv-row="player-controls-seek" className="flex items-center gap-3">
+        <span className="text-sm text-zinc-200 tabular-nums w-16 text-right shrink-0">
           {formatTime(previewTime)}
         </span>
         <div
@@ -394,27 +323,33 @@ export function TvPlayerOverlay({
             const ratio = Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width));
             seekNow(Math.round(ratio * safeDuration - currentTime));
           }}
-          className="group flex-1 py-2.5 rounded-full cursor-pointer"
+          className="group flex-1 py-3 px-1 rounded-full cursor-pointer"
         >
-          <div className={`relative w-full ${big ? 'h-2' : 'h-1.5'} rounded-full bg-white/25 group-focus:h-2.5`}>
+          <div className="relative w-full h-2 rounded-full bg-white/20">
             <div
               className="absolute inset-y-0 left-0 rounded-full bg-[#E50914]"
               style={{ width: `${progressPct}%` }}
             />
             <div
-              className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-4 h-4 rounded-full bg-white shadow group-focus:w-5 group-focus:h-5"
+              className="absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-4 h-4 rounded-full bg-white group-focus:w-5 group-focus:h-5"
               style={{ left: `${progressPct}%` }}
             />
           </div>
         </div>
-        <span className={`${big ? 'text-base' : 'text-xs'} text-zinc-400 tabular-nums w-16`}>
+        <span className="text-sm text-zinc-400 tabular-nums w-16 shrink-0">
           {formatTime(safeDuration)}
         </span>
+        {pendingSeek !== 0 && (
+          <span className="text-sm font-bold text-white bg-[#E50914] rounded-full px-3 py-1 tabular-nums shrink-0">
+            {pendingSeek > 0 ? '+' : '−'}
+            {formatTime(Math.abs(pendingSeek))}
+          </span>
+        )}
       </div>
 
       <div
-        data-tv-row="player-overlay-controls"
-        className="flex items-center gap-2.5 overflow-x-auto no-scrollbar py-2 px-2 -mx-2"
+        data-tv-row="player-controls-buttons"
+        className="mt-2 flex items-center gap-2.5 overflow-x-auto no-scrollbar py-2 px-2 -mx-2"
       >
         <button type="button" onClick={() => seekNow(-30)} aria-label="Back 30 seconds" className={btn}>
           <RotateCcw className={icon} />
@@ -430,12 +365,18 @@ export function TvPlayerOverlay({
           data-tv-autofocus="true"
           onClick={onPlayPause}
           aria-label={controls.paused ? 'Play' : 'Pause'}
-          className={`${big ? 'h-16 w-16' : 'h-14 w-14'} rounded-full bg-[#E50914] hover:bg-[#F40A17] text-white inline-flex items-center justify-center shrink-0 cursor-pointer`}
+          className="h-14 px-6 rounded-full bg-[#E50914] hover:bg-[#F40A17] text-white text-base font-bold inline-flex items-center gap-2 shrink-0 cursor-pointer"
         >
           {controls.paused ? (
-            <Play className={`${big ? 'w-8 h-8' : 'w-7 h-7'} fill-current ml-0.5`} />
+            <>
+              <Play className="w-6 h-6 fill-current" />
+              <span>Play</span>
+            </>
           ) : (
-            <Pause className={`${big ? 'w-8 h-8' : 'w-7 h-7'} fill-current`} />
+            <>
+              <Pause className="w-6 h-6 fill-current" />
+              <span>Pause</span>
+            </>
           )}
         </button>
         <button type="button" onClick={() => seekNow(10)} aria-label="Forward 10 seconds" className={btn}>
@@ -515,6 +456,7 @@ export function TvPlayerOverlay({
           className={btn}
         >
           {controls.isFullscreen ? <Minimize className={icon} /> : <Maximize className={icon} />}
+          <span>{controls.isFullscreen ? 'Exit Full' : 'Fullscreen'}</span>
         </button>
 
         <button

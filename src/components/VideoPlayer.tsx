@@ -1361,7 +1361,7 @@ export function VideoPlayer({
       {/* Responsive 16:9 Multi-Provider Player */}
       <div
         ref={playerContainerRef}
-        className={`relative w-full aspect-video rounded-2xl overflow-hidden bg-black border shadow-2xl transition-colors ${
+        className={`tv-video-frame relative w-full aspect-video rounded-2xl overflow-hidden bg-black border shadow-2xl transition-colors ${
           playerFrameActive ? 'border-[#E50914] ring-2 ring-[#E50914]/70' : 'border-white/10'
         }`}
       >
@@ -1470,33 +1470,29 @@ export function VideoPlayer({
           />
         )}
 
-        {tvOverlayActive && vidriftRemoteControls && !playerFrameActive && (
-          <TvPlayerOverlay
-            title={title ?? selectedProvider.name}
-            subtitle={
-              mode === 'tv'
-                ? `S${season} · E${episode}${currentEpisodeInfo?.name ? ` — ${currentEpisodeInfo.name}` : ''}`
-                : undefined
-            }
-            controls={vidriftRemoteControls}
-            audios={vidriftAudios}
-            activeAudioValue={vidriftActiveAudio}
-            progressOrigin="https://embed.vidrift.net"
-            notice={vidriftNotice}
-            inputMode={remoteControlMode}
-            primaryButtonRef={overlayPrimaryRef}
-            onPlayPause={handleVidriftPlayPause}
-            onSeek={handleVidriftSeek}
-            onToggleMute={handleVidriftToggleMute}
-            onToggleFullscreen={handleToggleFullscreen}
-            onSelectSubtitle={handleSelectVidriftSubtitle}
-            onSelectQuality={handleSelectVidriftQuality}
-            onSelectAudio={handleSelectVidriftAudio}
-            onOpenPlayerFrame={enterPlayerFrameControl}
-            onDismissNotice={() => setVidriftNotice(null)}
-          />
-        )}
       </div>
+
+      {/* Remote control bar sits BELOW the video, never over it (Fire TV black-picture issue) */}
+      {tvOverlayActive && vidriftRemoteControls && (
+        <TvPlayerOverlay
+          controls={vidriftRemoteControls}
+          audios={vidriftAudios}
+          activeAudioValue={vidriftActiveAudio}
+          progressOrigin="https://embed.vidrift.net"
+          notice={vidriftNotice}
+          inputMode={remoteControlMode}
+          primaryButtonRef={overlayPrimaryRef}
+          onPlayPause={handleVidriftPlayPause}
+          onSeek={handleVidriftSeek}
+          onToggleMute={handleVidriftToggleMute}
+          onToggleFullscreen={handleToggleFullscreen}
+          onSelectSubtitle={handleSelectVidriftSubtitle}
+          onSelectQuality={handleSelectVidriftQuality}
+          onSelectAudio={handleSelectVidriftAudio}
+          onOpenPlayerFrame={enterPlayerFrameControl}
+          onDismissNotice={() => setVidriftNotice(null)}
+        />
+      )}
 
       {/* TV Episode Prev / Next Controls */}
       {mode === 'tv' && (
