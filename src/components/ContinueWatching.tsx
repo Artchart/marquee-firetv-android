@@ -1,5 +1,10 @@
-import { Clock, Info, Play, Trash2 } from 'lucide-react';
+import { Clock, Info, Play, RotateCcw, Trash2 } from 'lucide-react';
 import type { MediaType, WatchProgressItem } from '../types/media';
+import {
+  formatPlaybackTime,
+  hasResumableMovieProgress,
+  isMovieCompleted,
+} from '../utils/watchProgress';
 import { EmptyState } from './FeedbackStates';
 import { MovieCard } from './MovieCard';
 
@@ -7,25 +12,18 @@ interface ContinueWatchingProps {
   continueItems: WatchProgressItem[];
   allHistoryItems: WatchProgressItem[];
   onResumeItem: (item: WatchProgressItem) => void;
+  onStartFromBeginning?: (item: WatchProgressItem) => void;
   onOpenDetails: (id: number, type: MediaType) => void;
   onRemoveItem: (id: number, type: MediaType) => void;
   onClearHistory: () => void;
   onBrowseHome: () => void;
 }
 
-function formatDuration(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds <= 0) return '';
-  const totalMins = Math.floor(seconds / 60);
-  const hrs = Math.floor(totalMins / 60);
-  const mins = totalMins % 60;
-  if (hrs > 0) return `${hrs}h ${mins}m`;
-  return `${Math.max(1, mins)}m`;
-}
-
 export function ContinueWatching({
   continueItems,
   allHistoryItems,
   onResumeItem,
+  onStartFromBeginning,
   onOpenDetails,
   onRemoveItem,
   onClearHistory,
@@ -39,7 +37,7 @@ export function ContinueWatching({
             Continue Watching
           </h1>
           <p className="mt-1.5 text-sm sm:text-base text-zinc-400">
-            Pick up movies and series you recently started. Progress updates automatically during VidLink playback.
+            Pick up movies and series right where you left off. Progress syncs automatically with supported players.
           </p>
         </div>
 
@@ -77,8 +75,12 @@ export function ContinueWatching({
                     item.type === 'tv' && item.lastWatchedSeason && item.lastWatchedEpisode
                       ? `Season ${item.lastWatchedSeason} · Episode ${item.lastWatchedEpisode}`
                       : item.releaseYear || 'Movie';
-                  const watchedLabel = formatDuration(item.watchedDuration);
-                  const totalLabel = formatDuration(item.totalDuration);
+                  const hasTimestamps = item.watchedDuration > 0 && item.totalDuration > 0;
+                  const movieResumable = item.type === 'movie' && hasResumableMovieProgress(item);
+                  const pctWidth =
+                    item.progressPercentage > 0
+                      ? Math.max(2, Math.min(100, item.progressPercentage))
+                      : 0;
 
                   return (
                     <article
@@ -95,8 +97,10 @@ export function ContinueWatching({
                           </h3>
                           <p className="text-xs sm:text-sm text-zinc-400 mt-0.5 tabular-nums">
                             {subtitle}
-                            {watchedLabel && totalLabel
-                              ? ` · ${watchedLabel} / ${totalLabel}`
+                            {hasTimestamps
+                              ? ` · ${formatPlaybackTime(item.watchedDuration)} / ${formatPlaybackTime(
+                                  item.totalDuration
+                                )} · ${Math.round(item.progressPercentage)}%`
                               : item.progressPercentage > 0
                                 ? ` · ${Math.round(item.progressPercentage)}%`
                                 : ''}
@@ -115,33 +119,51 @@ export function ContinueWatching({
 
                       <div>
                         <div className="h-1.5 rounded-full bg-white/12 overflow-hidden mb-3">
-                          <div
-                            className="h-full bg-[#E50914]"
-                            style={{
-                              width: `${Math.max(4, Math.min(100, item.progressPercentage || 4))}%`,
-                            }}
-                          />
+                          {pctWidth > 0 && (
+                            <div
+                              className="h-full bg-[#E50914]"
+                              style={{ width: `${pctWidth}%` }}
+                            />
+                          )}
                         </div>
 
-                        <div data-tv-row={`cw-actions-${item.type}-${item.tmdbId}`} className="flex items-center gap-2.5">
+                        <div
+                          data-tv-row={`cw-actions-${item.type}-${item.tmdbId}`}
+                          className="flex flex-wrap items-center gap-2"
+                        >
                           <button
                             type="button"
                             data-tv-autofocus={idx === 0 ? 'true' : undefined}
                             onClick={() => onResumeItem(item)}
-                            className="flex-1 min-h-[40px] px-4 py-2 rounded-lg bg-[#E50914] hover:bg-[#F40A17] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
+                            className="flex-1 min-h-[40px] px-3.5 py-2 rounded-lg bg-[#E50914] hover:bg-[#F40A17] text-white text-xs sm:text-sm font-semibold inline-flex items-center justify-center gap-2 transition-colors whitespace-nowrap cursor-pointer"
                           >
                             <Play className="w-3.5 h-3.5 fill-current" />
                             <span>
                               {item.type === 'tv' && item.lastWatchedSeason && item.lastWatchedEpisode
                                 ? `Open S${item.lastWatchedSeason} E${item.lastWatchedEpisode}`
-                                : 'Open Movie'}
+                                : movieResumable
+                                  ? `Resume ${formatPlaybackTime(item.watchedDuration)}`
+                                  : 'Open Movie'}
                             </span>
                           </button>
+
+                          {item.type === 'movie' && onStartFromBeginning && (
+                            <button
+                              type="button"
+                              onClick={() => onStartFromBeginning(item)}
+                              aria-label={`Start ${item.title} from beginning`}
+                              className="min-h-[40px] px-3 py-2 rounded-lg bg-white/8 hover:bg-white/15 border border-white/10 text-zinc-200 text-xs sm:text-sm font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
+                            >
+                              <RotateCcw className="w-3.5 h-3.5" />
+                              <span>Start Over</span>
+                            </button>
+                          )}
+
                           <button
                             type="button"
                             onClick={() => onOpenDetails(item.tmdbId, item.type)}
                             aria-label={`View details for ${item.title}`}
-                            className="min-h-[40px] px-3.5 py-2 rounded-lg bg-white/8 hover:bg-white/15 border border-white/10 text-zinc-200 text-xs sm:text-sm font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
+                            className="min-h-[40px] px-3 py-2 rounded-lg bg-white/8 hover:bg-white/15 border border-white/10 text-zinc-200 text-xs sm:text-sm font-medium inline-flex items-center gap-1.5 transition-colors whitespace-nowrap cursor-pointer"
                           >
                             <Info className="w-4 h-4" />
                             <span>Details</span>
@@ -161,6 +183,8 @@ export function ContinueWatching({
             </h2>
             <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4 sm:gap-5">
               {allHistoryItems.map((item) => {
+                const completedMovie = item.type === 'movie' && isMovieCompleted(item);
+                const resumableMovie = item.type === 'movie' && hasResumableMovieProgress(item);
                 const subtitle =
                   item.type === 'tv' && item.lastWatchedSeason && item.lastWatchedEpisode
                     ? `S${item.lastWatchedSeason} E${item.lastWatchedEpisode}${
@@ -168,11 +192,17 @@ export function ContinueWatching({
                           ? ` · ${Math.round(item.progressPercentage)}%`
                           : ''
                       }`
-                    : item.progressPercentage > 0
-                      ? `${item.releaseYear ? `${item.releaseYear} · ` : ''}${Math.round(
-                          item.progressPercentage
-                        )}%`
-                      : item.releaseYear || 'Watched';
+                    : completedMovie
+                      ? `${item.releaseYear ? `${item.releaseYear} · ` : ''}Completed`
+                      : resumableMovie
+                        ? `${formatPlaybackTime(item.watchedDuration)} · ${Math.round(
+                            item.progressPercentage
+                          )}%`
+                        : item.progressPercentage > 0
+                          ? `${item.releaseYear ? `${item.releaseYear} · ` : ''}${Math.round(
+                              item.progressPercentage
+                            )}%`
+                          : item.releaseYear || 'Watched';
 
                 return (
                   <MovieCard
@@ -185,7 +215,11 @@ export function ContinueWatching({
                     progressPercentage={item.progressPercentage}
                     subtitleOverride={subtitle}
                     onSelect={() => onResumeItem(item)}
-                    onPlay={() => onResumeItem(item)}
+                    onPlay={() =>
+                      completedMovie && onStartFromBeginning
+                        ? onStartFromBeginning(item)
+                        : onResumeItem(item)
+                    }
                     fluid
                   />
                 );

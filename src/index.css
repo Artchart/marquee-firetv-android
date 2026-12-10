@@ -267,7 +267,7 @@ html[data-tv-device="true"] .tv-home-skeleton .tv-row-skeleton-track {
 
 html[data-tv-device="true"] .tv-home-page .tv-poster-card:not(.tv-poster-card--fluid),
 html[data-tv-device="true"] .tv-home-skeleton .tv-row-skeleton-card {
-  width: 102px;
+  width: 110px;
 }
 
 html[data-tv-device="true"] .tv-home-page .tv-poster-card-frame {
@@ -428,7 +428,7 @@ html[data-tv-device="true"][data-tv-nav="true"] .tv-home-page [data-tv-card="tru
 
   html[data-tv-device="true"] .tv-home-page .tv-poster-card:not(.tv-poster-card--fluid),
   html[data-tv-device="true"] .tv-home-skeleton .tv-row-skeleton-card {
-    width: 118px;
+    width: 124px;
   }
 
   html[data-tv-device="true"] .tv-home-page .tv-genre-grid,
@@ -500,7 +500,7 @@ html[data-tv-device="true"][data-tv-nav="true"] .tv-home-page [data-tv-card="tru
 
   html[data-tv-device="true"] .tv-home-page .tv-poster-card:not(.tv-poster-card--fluid),
   html[data-tv-device="true"] .tv-home-skeleton .tv-row-skeleton-card {
-    width: 144px;
+    width: 154px;
   }
 
   html[data-tv-device="true"] .tv-home-page .tv-card-title {
@@ -581,11 +581,12 @@ html[data-tv-device="true"][data-tv-nav="true"] .tv-home-page [data-tv-card="tru
   html[data-tv-device="true"] .tv-home-page .tv-row-scroller,
   html[data-tv-device="true"] .tv-home-skeleton .tv-row-skeleton-track {
     gap: 1.125rem;
+    padding-block: 0.75rem;
   }
 
   html[data-tv-device="true"] .tv-home-page .tv-poster-card:not(.tv-poster-card--fluid),
   html[data-tv-device="true"] .tv-home-skeleton .tv-row-skeleton-card {
-    width: clamp(180px, 7.2vw, 260px);
+    width: clamp(192px, 7.6vw, 270px);
   }
 
   html[data-tv-device="true"] .tv-home-page .tv-card-title {

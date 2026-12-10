@@ -1,4 +1,4 @@
-import { ArrowLeft, Bookmark, Check, Film, Play, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, Bookmark, Check, Film, Play, RotateCcw, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import {
   ApiError,
@@ -9,7 +9,18 @@ import {
 import { formatLanguageName } from '../constants/languages';
 import { isMarqueeShieldActive } from '../shield/protection';
 import { updateShieldSettings, useMarqueeShield } from '../shield/storage';
-import type { MediaSummary, MediaType, MovieDetailsData, WatchProgressItem } from '../types/media';
+import type {
+  MediaSummary,
+  MediaType,
+  MovieDetailsData,
+  PlaybackStartMode,
+  WatchProgressItem,
+} from '../types/media';
+import {
+  formatPlaybackTime,
+  hasResumableMovieProgress,
+  isMovieCompleted,
+} from '../utils/watchProgress';
 import { ContentRow } from './ContentRow';
 import { ErrorNotice, HeroSkeleton, TmdbSetupNotice } from './FeedbackStates';
 import { MovieCard } from './MovieCard';
@@ -17,7 +28,7 @@ import { MovieCard } from './MovieCard';
 interface MovieDetailsProps {
   movieId: number;
   onBack: () => void;
-  onPlayMovie: (movie: MovieDetailsData) => void;
+  onPlayMovie: (movie: MovieDetailsData, startMode?: PlaybackStartMode) => void;
   onSelectMedia: (item: MediaSummary) => void;
   onPlaySummary: (item: MediaSummary) => void;
   isInWatchlist: (id: number, type: MediaType) => boolean;
@@ -114,6 +125,8 @@ export function MovieDetails({
   const runtimeLabel = formatRuntime(movie.runtime);
   const originalLanguageName = formatLanguageName(movie.originalLanguage);
   const saved = isInWatchlist(movie.id, 'movie');
+  const resumable = hasResumableMovieProgress(watchProgress);
+  const completed = isMovieCompleted(watchProgress);
 
   return (
     <div className="pb-12">
@@ -219,11 +232,23 @@ export function MovieDetails({
                 {movie.overview || 'No synopsis available for this movie.'}
               </p>
 
-              {watchProgress && watchProgress.progressPercentage > 0 && (
-                <div className="mt-4 max-w-xs">
-                  <div className="flex items-center justify-between text-xs text-zinc-400 tabular-nums mb-1.5">
-                    <span>Watched</span>
-                    <span>{Math.round(watchProgress.progressPercentage)}%</span>
+              {watchProgress && (resumable || completed || watchProgress.progressPercentage > 0) && (
+                <div className="mt-4 max-w-sm">
+                  <div className="flex items-center justify-between text-xs text-zinc-300 tabular-nums mb-1.5 gap-3">
+                    <span>
+                      {completed
+                        ? 'Completed'
+                        : resumable
+                          ? `Paused at ${formatPlaybackTime(watchProgress.watchedDuration)}`
+                          : 'Watched'}
+                    </span>
+                    <span>
+                      {!completed && watchProgress.totalDuration > 0
+                        ? `${formatPlaybackTime(watchProgress.watchedDuration)} / ${formatPlaybackTime(
+                            watchProgress.totalDuration
+                          )} · ${Math.round(watchProgress.progressPercentage)}%`
+                        : `${Math.round(watchProgress.progressPercentage)}%`}
+                    </span>
                   </div>
                   <div className="h-1.5 rounded-full bg-white/15 overflow-hidden">
                     <div
@@ -235,16 +260,51 @@ export function MovieDetails({
               )}
 
               <div data-tv-row="details-actions" className="mt-6 flex flex-wrap items-center gap-3">
-                <button
-                  type="button"
-                  data-tv-autofocus="true"
-                  data-tv-play-action="true"
-                  onClick={() => onPlayMovie(movie)}
-                  className="min-h-[44px] px-6 py-2.5 rounded-lg bg-[#E50914] hover:bg-[#F40A17] text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
-                >
-                  <Play className="w-4 h-4 fill-current" />
-                  <span>Play Movie</span>
-                </button>
+                {resumable && watchProgress ? (
+                  <>
+                    <button
+                      type="button"
+                      data-tv-autofocus="true"
+                      data-tv-play-action="true"
+                      onClick={() => onPlayMovie(movie, 'resume')}
+                      className="min-h-[44px] px-6 py-2.5 rounded-lg bg-[#E50914] hover:bg-[#F40A17] text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                    >
+                      <Play className="w-4 h-4 fill-current" />
+                      <span>Resume · {formatPlaybackTime(watchProgress.watchedDuration)}</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => onPlayMovie(movie, 'beginning')}
+                      className="min-h-[44px] px-5 py-2.5 rounded-lg bg-white/10 hover:bg-white/18 border border-white/15 text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                    >
+                      <RotateCcw className="w-4 h-4" />
+                      <span>Start from Beginning</span>
+                    </button>
+                  </>
+                ) : completed ? (
+                  <button
+                    type="button"
+                    data-tv-autofocus="true"
+                    data-tv-play-action="true"
+                    onClick={() => onPlayMovie(movie, 'beginning')}
+                    className="min-h-[44px] px-6 py-2.5 rounded-lg bg-[#E50914] hover:bg-[#F40A17] text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                  >
+                    <RotateCcw className="w-4 h-4" />
+                    <span>Replay</span>
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    data-tv-autofocus="true"
+                    data-tv-play-action="true"
+                    onClick={() => onPlayMovie(movie, 'beginning')}
+                    className="min-h-[44px] px-6 py-2.5 rounded-lg bg-[#E50914] hover:bg-[#F40A17] text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+                  >
+                    <Play className="w-4 h-4 fill-current" />
+                    <span>Play Movie</span>
+                  </button>
+                )}
 
                 <button
                   type="button"

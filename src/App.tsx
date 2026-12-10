@@ -17,8 +17,14 @@ import { routeToUrl, useRouter } from './hooks/useRouter';
 import { useTvNavigation } from './hooks/useTvNavigation';
 import { useWatchlist } from './hooks/useWatchlist';
 import { useWatchProgress } from './hooks/useWatchProgress';
-import type { MediaSummary, MediaType, WatchProgressItem } from './types/media';
+import type {
+  MediaSummary,
+  MediaType,
+  PlaybackStartMode,
+  WatchProgressItem,
+} from './types/media';
 import { useRemoteControlMode } from './utils/remoteControlMode';
+import { hasResumableMovieProgress, isMovieCompleted } from './utils/watchProgress';
 
 export default function App() {
   const { route, navDirection, navigate, goBack } = useRouter();
@@ -34,6 +40,7 @@ export default function App() {
     recentlyWatchedItems,
     recordPlaybackStart,
     recordProviderProgress,
+    resetItemProgress,
     removeHistoryItem,
     clearHistory,
     getItemProgress,
@@ -41,6 +48,16 @@ export default function App() {
   } = useWatchProgress();
   const { watchlist, isInWatchlist, toggleWatchlist, removeFromWatchlist } = useWatchlist();
   const [scrolled, setScrolled] = useState(false);
+  const [movieLaunchIntent, setMovieLaunchIntent] = useState<{
+    tmdbId: number;
+    mode: PlaybackStartMode;
+  } | null>(null);
+
+  useEffect(() => {
+    if (route.view !== 'watch-movie') {
+      setMovieLaunchIntent(null);
+    }
+  }, [route.view]);
 
   useEffect(() => {
     const onScroll = () => {
@@ -65,6 +82,7 @@ export default function App() {
   const handlePlayMediaSummary = useCallback(
     (item: MediaSummary) => {
       if (item.mediaType === 'movie') {
+        setMovieLaunchIntent(null);
         navigate({ view: 'watch-movie', id: item.id });
         return;
       }
@@ -79,6 +97,12 @@ export default function App() {
   const handleResumeProgressItem = useCallback(
     (item: WatchProgressItem) => {
       if (item.type === 'movie') {
+        const mode: PlaybackStartMode = isMovieCompleted(item)
+          ? 'prompt'
+          : hasResumableMovieProgress(item)
+            ? 'resume'
+            : 'prompt';
+        setMovieLaunchIntent({ tmdbId: item.tmdbId, mode });
         navigate({ view: 'watch-movie', id: item.tmdbId });
       } else {
         navigate({
@@ -90,6 +114,24 @@ export default function App() {
       }
     },
     [navigate]
+  );
+
+  const handleRestartProgressItem = useCallback(
+    (item: WatchProgressItem) => {
+      resetItemProgress(item.tmdbId, item.type);
+      if (item.type === 'movie') {
+        setMovieLaunchIntent({ tmdbId: item.tmdbId, mode: 'beginning' });
+        navigate({ view: 'watch-movie', id: item.tmdbId });
+      } else {
+        navigate({
+          view: 'watch-tv',
+          id: item.tmdbId,
+          season: item.lastWatchedSeason ?? 1,
+          episode: item.lastWatchedEpisode ?? 1,
+        });
+      }
+    },
+    [resetItemProgress, navigate]
   );
 
   const handleToggleSummaryWatchlist = useCallback(
@@ -117,6 +159,7 @@ export default function App() {
   const handlePlayById = useCallback(
     (id: number, type: MediaType) => {
       if (type === 'movie') {
+        setMovieLaunchIntent(null);
         navigate({ view: 'watch-movie', id });
       } else {
         const existing = getItemProgress(id, 'tv');
@@ -198,6 +241,7 @@ export default function App() {
             continueItems={continueWatchingItems}
             allHistoryItems={recentlyWatchedItems}
             onResumeItem={handleResumeProgressItem}
+            onStartFromBeginning={handleRestartProgressItem}
             onOpenDetails={handleOpenDetailsById}
             onRemoveItem={removeHistoryItem}
             onClearHistory={clearHistory}
@@ -219,7 +263,13 @@ export default function App() {
           <MovieDetails
             movieId={route.id}
             onBack={goBack}
-            onPlayMovie={(movie) => navigate({ view: 'watch-movie', id: movie.id })}
+            onPlayMovie={(movie, startMode) => {
+              if (startMode === 'beginning') {
+                resetItemProgress(movie.id, 'movie');
+              }
+              setMovieLaunchIntent({ tmdbId: movie.id, mode: startMode ?? 'prompt' });
+              navigate({ view: 'watch-movie', id: movie.id });
+            }}
             onSelectMedia={handleSelectMedia}
             onPlaySummary={handlePlayMediaSummary}
             isInWatchlist={isInWatchlist}
@@ -249,6 +299,12 @@ export default function App() {
           <VideoPlayer
             mode="movie"
             tmdbId={route.id}
+            launchMode={
+              movieLaunchIntent && movieLaunchIntent.tmdbId === route.id
+                ? movieLaunchIntent.mode
+                : 'prompt'
+            }
+            savedProgress={getItemProgress(route.id, 'movie')}
             onBack={goBack}
             onOpenDetails={handleOpenDetailsById}
             onSwitchEpisode={(id, s, ep) =>
@@ -258,6 +314,7 @@ export default function App() {
             onToggleWatchlist={toggleWatchlist}
             onRecordPlaybackStart={recordPlaybackStart}
             onRecordProviderProgress={recordProviderProgress}
+            onResetProgress={resetItemProgress}
             getEpisodeProgress={getEpisodeProgress}
           />
         )}

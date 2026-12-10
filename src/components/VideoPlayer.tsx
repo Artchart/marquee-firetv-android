@@ -11,6 +11,7 @@ import {
   Maximize,
   Minimize,
   MousePointer,
+  Play,
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
@@ -39,14 +40,21 @@ import {
   useMarqueeShield,
 } from '../shield/storage';
 import { useRemoteControlMode } from '../utils/remoteControlMode';
-import { isTvEnvironment } from '../utils/tvEnvironment';
+import {
+  formatPlaybackTime,
+  getProviderResumeCapabilities,
+  hasResumableMovieProgress,
+  isMovieCompleted,
+} from '../utils/watchProgress';
 import type {
   EpisodeItem,
   EpisodeProgressEntry,
   MediaType,
   MovieDetailsData,
+  PlaybackStartMode,
   SeasonDetailsData,
   TVDetailsData,
+  WatchProgressItem,
 } from '../types/media';
 import { EpisodeCard } from './EpisodeCard';
 import { ErrorNotice, TmdbSetupNotice } from './FeedbackStates';
@@ -59,6 +67,8 @@ import { ProviderSelector } from './ProviderSelector';
 import { SeasonSelector } from './SeasonSelector';
 import { TvPlayerOverlay } from './TvPlayerOverlay';
 import { TvWatchMenu, type TvMenuApi, type TvMenuItem } from './TvWatchMenu';
+
+import { isTvEnvironment } from '../utils/tvEnvironment';
 
 const PREFERRED_PROVIDER_STORAGE_KEY = 'marquee_preferred_provider_v1';
 
@@ -76,6 +86,9 @@ interface VideoPlayerProps {
   tmdbId: number;
   season?: number;
   episode?: number;
+  launchMode?: PlaybackStartMode;
+  savedProgress?: WatchProgressItem;
+  onResetProgress?: (tmdbId: number, type: MediaType) => void;
   onBack: () => void;
   onOpenDetails: (id: number, type: MediaType) => void;
   onSwitchEpisode: (tvId: number, season: number, episode: number) => void;
@@ -108,6 +121,11 @@ interface VideoPlayerProps {
     episode?: number;
     watchedDuration: number;
     totalDuration: number;
+    immediate?: boolean;
+    title?: string;
+    posterPath?: string | null;
+    backdropPath?: string | null;
+    releaseYear?: string;
   }) => void;
   getEpisodeProgress: (tmdbId: number, season: number, episode: number) => EpisodeProgressEntry | undefined;
 }
@@ -117,6 +135,9 @@ export function VideoPlayer({
   tmdbId,
   season = 1,
   episode = 1,
+  launchMode = 'prompt',
+  savedProgress,
+  onResetProgress,
   onBack,
   onOpenDetails,
   onSwitchEpisode,
@@ -192,13 +213,60 @@ export function VideoPlayer({
     [shieldSettings, selectedProvider.id]
   );
   const shieldActive = shieldStatus.globalActive;
-  const lastPlaybackTimeRef = useRef<number>(0);
+  const [playbackGate, setPlaybackGate] = useState<'active' | 'prompt'>(() => {
+    if (mode !== 'movie') return 'active';
+    if (launchMode === 'beginning' || launchMode === 'resume') return 'active';
+    return hasResumableMovieProgress(savedProgress) || isMovieCompleted(savedProgress)
+      ? 'prompt'
+      : 'active';
+  });
+  const [promptSnapshot, setPromptSnapshot] = useState<WatchProgressItem | undefined>(
+    () => savedProgress
+  );
+  const [activeResumeTarget, setActiveResumeTarget] = useState<number>(() => {
+    if (mode === 'movie' && launchMode === 'resume' && hasResumableMovieProgress(savedProgress)) {
+      return savedProgress!.watchedDuration;
+    }
+    return 0;
+  });
+
+  const lastPlaybackTimeRef = useRef<number>(
+    mode === 'movie' && launchMode === 'resume' && hasResumableMovieProgress(savedProgress)
+      ? savedProgress!.watchedDuration
+      : 0
+  );
+  const pendingSavedSeekRef = useRef<{ time: number; attempts: number } | null>(
+    mode === 'movie' && launchMode === 'resume' && hasResumableMovieProgress(savedProgress)
+      ? { time: savedProgress!.watchedDuration, attempts: 0 }
+      : null
+  );
+  const pendingStartZeroRef = useRef<boolean>(mode === 'movie' && launchMode === 'beginning');
   const pendingResumeRef = useRef<{
     time: number;
     expectedField: 'source' | 'server' | 'provider';
     expectedValue?: string;
   } | null>(null);
   const seasonCacheRef = useRef<Map<string, SeasonDetailsData>>(new Map());
+  const latestProgressRef = useRef<{
+    tmdbId: number;
+    type: MediaType;
+    providerId: ProviderId;
+    season?: number;
+    episode?: number;
+    watchedDuration: number;
+    totalDuration: number;
+  } | null>(null);
+  const hasRealPlaybackRef = useRef(false);
+  const prevBridgePausedRef = useRef<boolean | null>(null);
+  const prevVidriftPausedRef = useRef<boolean | null>(null);
+  const latestMetaRef = useRef<{
+    title?: string;
+    posterPath?: string | null;
+    backdropPath?: string | null;
+    releaseYear?: string;
+  }>({});
+  const savedProgressRef = useRef(savedProgress);
+  savedProgressRef.current = savedProgress;
 
   const activeProviderServer =
     serverByProvider[selectedProvider.id] ?? selectedProvider.defaultServerOption;
@@ -242,16 +310,34 @@ export function VideoPlayer({
     win.postMessage(payload, 'https://embed.vidrift.net');
   }, []);
 
+  const flushLatestProgress = useCallback(() => {
+    const latest = latestProgressRef.current;
+    if (!latest || !hasRealPlaybackRef.current || latest.totalDuration <= 0) return;
+    onRecordProviderProgress({
+      ...latest,
+      immediate: true,
+      title: latestMetaRef.current.title,
+      posterPath: latestMetaRef.current.posterPath,
+      backdropPath: latestMetaRef.current.backdropPath,
+      releaseYear: latestMetaRef.current.releaseYear,
+    });
+  }, [onRecordProviderProgress]);
+
   const handleSelectProvider = (nextId: ProviderId) => {
+    flushLatestProgress();
     const resolvedProvider = getProviderById(nextId);
-    if (
-      resolvedProvider.audioCapabilities.supportsResumeOnSwitch &&
-      lastPlaybackTimeRef.current > 2
-    ) {
-      pendingResumeRef.current = {
-        time: lastPlaybackTimeRef.current,
-        expectedField: 'provider',
-      };
+    const resumeSeconds =
+      lastPlaybackTimeRef.current > 2 ? lastPlaybackTimeRef.current : activeResumeTarget;
+    if (resumeSeconds > 2) {
+      pendingSavedSeekRef.current = { time: resumeSeconds, attempts: 0 };
+      if (resolvedProvider.audioCapabilities.supportsResumeOnSwitch) {
+        pendingResumeRef.current = {
+          time: resumeSeconds,
+          expectedField: 'provider',
+        };
+      } else {
+        pendingResumeRef.current = null;
+      }
     } else {
       pendingResumeRef.current = null;
     }
@@ -266,6 +352,35 @@ export function VideoPlayer({
     setIframeLoaded(false);
     setPlayerReloadKey((k) => k + 1);
   };
+
+  const handleStartFromBeginning = useCallback(() => {
+    if (mode === 'movie') {
+      onResetProgress?.(tmdbId, 'movie');
+    }
+    latestProgressRef.current = null;
+    hasRealPlaybackRef.current = false;
+    lastPlaybackTimeRef.current = 0;
+    pendingSavedSeekRef.current = null;
+    pendingResumeRef.current = null;
+    pendingStartZeroRef.current = true;
+    hasAutoFocusedPlayerRef.current = null;
+    setActiveResumeTarget(0);
+    setPlaybackGate('active');
+    setPlaybackError(null);
+    setIframeLoaded(false);
+    setPlayerReloadKey((k) => k + 1);
+  }, [mode, tmdbId, onResetProgress]);
+
+  const handleConfirmResume = useCallback(() => {
+    const snap = promptSnapshot ?? savedProgressRef.current;
+    const resumeAt = hasResumableMovieProgress(snap) ? snap!.watchedDuration : 0;
+    lastPlaybackTimeRef.current = resumeAt;
+    pendingStartZeroRef.current = false;
+    pendingSavedSeekRef.current = resumeAt > 2 ? { time: resumeAt, attempts: 0 } : null;
+    hasAutoFocusedPlayerRef.current = null;
+    setActiveResumeTarget(resumeAt);
+    setPlaybackGate('active');
+  }, [promptSnapshot]);
 
   useEffect(() => {
     setActiveShieldProvider(selectedProvider.id);
@@ -341,6 +456,7 @@ export function VideoPlayer({
   }, []);
 
   const openTvMenu = useCallback(() => {
+    flushLatestProgress();
     if (iframeMenuOpenRef.current) {
       sendBridgeCommand('close-menu');
     }
@@ -350,7 +466,7 @@ export function VideoPlayer({
     window.MarqueeNative?.setIframeMenuOpen?.(false);
     window.MarqueeNative?.setIframeFocused?.(false);
     setTvMenuOpen(true);
-  }, [sendBridgeCommand]);
+  }, [sendBridgeCommand, flushLatestProgress]);
 
   const closeTvMenu = useCallback(
     (resume: boolean) => {
@@ -400,11 +516,13 @@ export function VideoPlayer({
       sendBridgeCommand('close-menu');
     };
     const handleSyncPlayerFocus = () => {
+      if (playbackGate !== 'active') return;
       if (tvWatchMode && !tvMenuOpen && !playbackError && playerUrl && remoteControlMode === 'button') {
         enterPlayerFrameControl();
       }
     };
     const handleBeforeBack = (e: Event) => {
+      if (playbackGate !== 'active') return;
       if (iframeMenuOpenRef.current) {
         e.preventDefault();
         sendBridgeCommand('close-menu');
@@ -429,6 +547,7 @@ export function VideoPlayer({
       }
     };
     const handleNativeExit = () => {
+      if (playbackGate !== 'active') return;
       if (tvWatchMode) {
         // Native Back pressed while the remote was in the video
         if (!tvMenuOpen) openTvMenu();
@@ -439,6 +558,7 @@ export function VideoPlayer({
       }
     };
     const handleMediaAction = (e: Event) => {
+      if (playbackGate !== 'active') return;
       const action = (e as CustomEvent<string>).detail ?? 'toggle';
       if (selectedProvider.id === 'vidrift' && vidriftStateReady) {
         e.preventDefault();
@@ -491,6 +611,7 @@ export function VideoPlayer({
       window.removeEventListener('marquee:media-action', handleMediaAction);
     };
   }, [
+    playbackGate,
     tvWatchMode,
     tvMenuOpen,
     openTvMenu,
@@ -531,12 +652,78 @@ export function VideoPlayer({
     }
   };
 
-  // Reset playback timestamp when switching to a different movie or episode
+  // Reset playback timestamp & evaluate movie resume prompt when switching title/episode
+  const prevRouteIdentityRef = useRef<string>(`${mode}-${tmdbId}-${season}-${episode}-${launchMode}`);
   useEffect(() => {
-    lastPlaybackTimeRef.current = 0;
+    const nextIdentity = `${mode}-${tmdbId}-${season}-${episode}-${launchMode}`;
+    if (prevRouteIdentityRef.current === nextIdentity) return;
+    prevRouteIdentityRef.current = nextIdentity;
+
+    latestProgressRef.current = null;
+    hasRealPlaybackRef.current = false;
+    prevBridgePausedRef.current = null;
+    prevVidriftPausedRef.current = null;
     pendingResumeRef.current = null;
     hasAutoFocusedPlayerRef.current = null;
-  }, [mode, tmdbId, season, episode]);
+
+    const currentSaved = savedProgressRef.current;
+    setPromptSnapshot(currentSaved);
+
+    if (mode !== 'movie') {
+      lastPlaybackTimeRef.current = 0;
+      pendingSavedSeekRef.current = null;
+      pendingStartZeroRef.current = false;
+      setActiveResumeTarget(0);
+      setPlaybackGate('active');
+      return;
+    }
+
+    if (launchMode === 'beginning') {
+      lastPlaybackTimeRef.current = 0;
+      pendingSavedSeekRef.current = null;
+      pendingStartZeroRef.current = true;
+      setActiveResumeTarget(0);
+      setPlaybackGate('active');
+    } else if (launchMode === 'resume' && hasResumableMovieProgress(currentSaved)) {
+      const resumeAt = currentSaved!.watchedDuration;
+      lastPlaybackTimeRef.current = resumeAt;
+      pendingSavedSeekRef.current = resumeAt > 2 ? { time: resumeAt, attempts: 0 } : null;
+      pendingStartZeroRef.current = false;
+      setActiveResumeTarget(resumeAt);
+      setPlaybackGate('active');
+    } else if (hasResumableMovieProgress(currentSaved) || isMovieCompleted(currentSaved)) {
+      lastPlaybackTimeRef.current = 0;
+      pendingSavedSeekRef.current = null;
+      pendingStartZeroRef.current = false;
+      setActiveResumeTarget(0);
+      setPlaybackGate('prompt');
+    } else {
+      lastPlaybackTimeRef.current = 0;
+      pendingSavedSeekRef.current = null;
+      pendingStartZeroRef.current = false;
+      setActiveResumeTarget(0);
+      setPlaybackGate('active');
+    }
+  }, [mode, tmdbId, season, episode, launchMode]);
+
+  // Save latest progress when tab/app goes to background, unloads, or player unmounts
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        flushLatestProgress();
+      }
+    };
+    const onUnload = () => flushLatestProgress();
+    document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('pagehide', onUnload);
+    window.addEventListener('beforeunload', onUnload);
+    return () => {
+      document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('pagehide', onUnload);
+      window.removeEventListener('beforeunload', onUnload);
+      flushLatestProgress();
+    };
+  }, [flushLatestProgress]);
 
   // Reset iframe loading & VidRift variant discovery state when stream URL or provider changes
   useEffect(() => {
@@ -563,14 +750,30 @@ export function VideoPlayer({
 
   // Timeout check if provider iframe does not finish loading
   useEffect(() => {
-    if (!playerUrl || iframeLoaded || playbackError) return;
+    if (playbackGate !== 'active' || !playerUrl || iframeLoaded || playbackError) return;
     const timer = window.setTimeout(() => {
       setPlaybackError(
         `${selectedProvider.name} is taking longer than expected to respond. You can retry or switch to another playback source.`
       );
     }, 15000);
     return () => window.clearTimeout(timer);
-  }, [playerUrl, iframeLoaded, playbackError, selectedProvider.name]);
+  }, [playbackGate, playerUrl, iframeLoaded, playbackError, selectedProvider.name]);
+
+  // Focus Resume/Replay prompt primary action on TV / D-pad environments
+  useEffect(() => {
+    if (playbackGate !== 'prompt' || remoteControlMode === 'mouse') return;
+    const isTvNav =
+      document.documentElement.getAttribute('data-tv-nav') === 'true' ||
+      window.__MARQUEE_IS_TV__ === true;
+    if (!isTvNav) return;
+    const id = window.requestAnimationFrame(() => {
+      const target = playerContainerRef.current?.querySelector<HTMLButtonElement>(
+        '[data-tv-row="resume-prompt-actions"] [data-tv-autofocus="true"]'
+      );
+      target?.focus({ preventScroll: true });
+    });
+    return () => window.cancelAnimationFrame(id);
+  }, [playbackGate, remoteControlMode]);
 
   // Documented BingeAPI postMessage listener with strict origin check
   useEffect(() => {
@@ -603,18 +806,30 @@ export function VideoPlayer({
               ? info.time
               : null;
         const rawDuration = typeof info.duration === 'number' ? info.duration : null;
-        if (rawTime !== null) {
+        if (rawTime !== null && rawTime >= 0) {
           lastPlaybackTimeRef.current = rawTime;
+          if (rawTime > 0 || payload.event === 'play' || payload.event === 'pause') {
+            hasRealPlaybackRef.current = true;
+          }
         }
-        if (rawTime !== null && rawDuration !== null && rawDuration > 0) {
-          onRecordProviderProgress({
+        if (rawTime !== null && rawDuration !== null && rawDuration > 0 && hasRealPlaybackRef.current) {
+          const snapshot = {
             tmdbId,
             type: mode,
-            providerId: 'bingeapi',
+            providerId: 'bingeapi' as const,
             season: mode === 'tv' ? season : undefined,
             episode: mode === 'tv' ? episode : undefined,
             watchedDuration: rawTime,
             totalDuration: rawDuration,
+          };
+          latestProgressRef.current = snapshot;
+          onRecordProviderProgress({
+            ...snapshot,
+            immediate: payload.event === 'pause',
+            title: latestMetaRef.current.title,
+            posterPath: latestMetaRef.current.posterPath,
+            backdropPath: latestMetaRef.current.backdropPath,
+            releaseYear: latestMetaRef.current.releaseYear,
           });
         }
       }
@@ -686,19 +901,51 @@ export function VideoPlayer({
       if (type === 'vidrift:progress') {
         const currentTime = typeof msg.currentTime === 'number' ? msg.currentTime : null;
         const duration = typeof msg.duration === 'number' ? msg.duration : null;
+        const pendingInitial = pendingSavedSeekRef.current;
+
+        if (pendingInitial && duration !== null && duration > 0) {
+          if (currentTime !== null && Math.abs(currentTime - pendingInitial.time) <= 12) {
+            pendingSavedSeekRef.current = null;
+          } else if (pendingInitial.attempts < 3) {
+            pendingInitial.attempts += 1;
+            sendVidriftCommand({ type: 'vidrift:resume', currentTime: pendingInitial.time });
+            return;
+          } else {
+            pendingSavedSeekRef.current = null;
+          }
+        }
+
+        if (pendingStartZeroRef.current && currentTime !== null && duration !== null && duration > 0) {
+          if (currentTime > 8) {
+            sendVidriftCommand({ type: 'vidrift:resume', currentTime: 0 });
+          }
+          pendingStartZeroRef.current = false;
+        }
+
         if (currentTime !== null) {
           lastPlaybackTimeRef.current = currentTime;
-          if (currentTime > 0.5) setVidriftHasStarted(true);
+          if (currentTime > 0.5) {
+            setVidriftHasStarted(true);
+            hasRealPlaybackRef.current = true;
+          }
         }
-        if (currentTime !== null && duration !== null && duration > 0) {
-          onRecordProviderProgress({
+        if (currentTime !== null && duration !== null && duration > 0 && hasRealPlaybackRef.current) {
+          const snapshot = {
             tmdbId,
             type: mode,
-            providerId: 'vidrift',
+            providerId: 'vidrift' as const,
             season: mode === 'tv' ? season : undefined,
             episode: mode === 'tv' ? episode : undefined,
             watchedDuration: currentTime,
             totalDuration: duration,
+          };
+          latestProgressRef.current = snapshot;
+          onRecordProviderProgress({
+            ...snapshot,
+            title: latestMetaRef.current.title,
+            posterPath: latestMetaRef.current.posterPath,
+            backdropPath: latestMetaRef.current.backdropPath,
+            releaseYear: latestMetaRef.current.releaseYear,
           });
         }
         return;
@@ -725,8 +972,11 @@ export function VideoPlayer({
         setVidriftDiscovering(false);
         setVidriftStateReady(true);
 
-        if (typeof msg.paused === 'boolean') {
-          setVidriftPaused(msg.paused);
+        const nextPaused = typeof msg.paused === 'boolean' ? msg.paused : null;
+        const justPaused = nextPaused === true && prevVidriftPausedRef.current === false;
+        if (nextPaused !== null) {
+          prevVidriftPausedRef.current = nextPaused;
+          setVidriftPaused(nextPaused);
         }
         if (typeof msg.muted === 'boolean') {
           setVidriftMuted(msg.muted);
@@ -737,21 +987,57 @@ export function VideoPlayer({
 
         const currentTime = typeof msg.currentTime === 'number' ? msg.currentTime : null;
         const duration = typeof msg.duration === 'number' ? msg.duration : null;
-        if (currentTime !== null && currentTime > 0) {
+
+        const pendingInitial = pendingSavedSeekRef.current;
+        if (pendingInitial && duration !== null && duration > 0) {
+          if (currentTime !== null && Math.abs(currentTime - pendingInitial.time) <= 12) {
+            pendingSavedSeekRef.current = null;
+          } else if (pendingInitial.attempts < 3) {
+            pendingInitial.attempts += 1;
+            sendVidriftCommand({ type: 'vidrift:resume', currentTime: pendingInitial.time });
+          } else {
+            pendingSavedSeekRef.current = null;
+          }
+        }
+
+        if (pendingStartZeroRef.current && currentTime !== null && duration !== null && duration > 0) {
+          if (currentTime > 8) {
+            sendVidriftCommand({ type: 'vidrift:resume', currentTime: 0 });
+          }
+          pendingStartZeroRef.current = false;
+        }
+
+        if (currentTime !== null && currentTime > 0 && !pendingSavedSeekRef.current) {
           lastPlaybackTimeRef.current = currentTime;
         }
         if (currentTime !== null && currentTime > 0.5) {
           setVidriftHasStarted(true);
+          hasRealPlaybackRef.current = true;
         }
-        if (currentTime !== null && duration !== null && duration > 0) {
-          onRecordProviderProgress({
+        if (
+          currentTime !== null &&
+          duration !== null &&
+          duration > 0 &&
+          hasRealPlaybackRef.current &&
+          !pendingSavedSeekRef.current
+        ) {
+          const snapshot = {
             tmdbId,
             type: mode,
-            providerId: 'vidrift',
+            providerId: 'vidrift' as const,
             season: mode === 'tv' ? season : undefined,
             episode: mode === 'tv' ? episode : undefined,
             watchedDuration: currentTime,
             totalDuration: duration,
+          };
+          latestProgressRef.current = snapshot;
+          onRecordProviderProgress({
+            ...snapshot,
+            immediate: justPaused,
+            title: latestMetaRef.current.title,
+            posterPath: latestMetaRef.current.posterPath,
+            backdropPath: latestMetaRef.current.backdropPath,
+            releaseYear: latestMetaRef.current.releaseYear,
           });
         }
 
@@ -931,10 +1217,11 @@ export function VideoPlayer({
       : null;
 
   // Fire TV app bridge (assets/marquee_frame.js runs inside every player frame): reports
-  // playback state and accepts play/pause/seek/mute commands for any provider.
+  // playback state, duration/currentTime, and accepts play/pause/seek/seek-to/mute commands.
   useEffect(() => {
     setBridgeState(null);
-    if (selectedProvider.id === 'vidrift') return;
+    prevBridgePausedRef.current = null;
+    if (playbackGate !== 'active') return;
     const onMessage = (event: MessageEvent) => {
       const msg = event.data as Record<string, unknown> | null;
       if (!msg || typeof msg !== 'object' || msg.__mq !== 'state') return;
@@ -944,34 +1231,123 @@ export function VideoPlayer({
         typeof msg.volume === 'number' && Number.isFinite(msg.volume)
           ? Math.max(0, Math.min(1, msg.volume))
           : 1;
-      setBridgeState((prev) =>
-        prev && prev.paused === paused && prev.muted === muted && prev.volume === volume
-          ? prev
-          : { paused, muted, volume }
-      );
+      const rawTime =
+        typeof msg.currentTime === 'number' && Number.isFinite(msg.currentTime)
+          ? msg.currentTime
+          : null;
+      const rawDuration =
+        typeof msg.duration === 'number' && Number.isFinite(msg.duration) && msg.duration > 0
+          ? msg.duration
+          : null;
+
+      if (selectedProvider.id !== 'vidrift') {
+        setBridgeState((prev) =>
+          prev && prev.paused === paused && prev.muted === muted && prev.volume === volume
+            ? prev
+            : { paused, muted, volume }
+        );
+      }
+
+      if (rawDuration !== null && rawDuration > 0) {
+        const pendingInitial = pendingSavedSeekRef.current;
+        if (pendingInitial && pendingInitial.time > 2) {
+          if (rawTime !== null && Math.abs(rawTime - pendingInitial.time) <= 12) {
+            pendingSavedSeekRef.current = null;
+          } else if (pendingInitial.attempts < 4) {
+            pendingInitial.attempts += 1;
+            sendBridgeCommand('seek-to', pendingInitial.time);
+            prevBridgePausedRef.current = paused;
+            return;
+          } else {
+            pendingSavedSeekRef.current = null;
+          }
+        }
+
+        if (pendingStartZeroRef.current && rawTime !== null) {
+          if (rawTime > 8) {
+            sendBridgeCommand('seek-to', 0);
+          }
+          pendingStartZeroRef.current = false;
+        }
+      }
+
+      const justPaused = prevBridgePausedRef.current === false && paused === true;
+      prevBridgePausedRef.current = paused;
+
+      if (rawTime !== null && rawTime >= 0) {
+        if ((!paused && rawTime > 0) || rawTime >= 2) {
+          hasRealPlaybackRef.current = true;
+        }
+        if (hasRealPlaybackRef.current) {
+          lastPlaybackTimeRef.current = rawTime;
+        }
+      }
+
+      if (
+        rawTime !== null &&
+        rawDuration !== null &&
+        rawDuration > 0 &&
+        hasRealPlaybackRef.current &&
+        !pendingSavedSeekRef.current
+      ) {
+        const snapshot = {
+          tmdbId,
+          type: mode,
+          providerId: selectedProvider.id,
+          season: mode === 'tv' ? season : undefined,
+          episode: mode === 'tv' ? episode : undefined,
+          watchedDuration: rawTime,
+          totalDuration: rawDuration,
+        };
+        latestProgressRef.current = snapshot;
+        onRecordProviderProgress({
+          ...snapshot,
+          immediate: justPaused,
+          title: latestMetaRef.current.title,
+          posterPath: latestMetaRef.current.posterPath,
+          backdropPath: latestMetaRef.current.backdropPath,
+          releaseYear: latestMetaRef.current.releaseYear,
+        });
+      }
     };
     window.addEventListener('message', onMessage);
     return () => window.removeEventListener('message', onMessage);
-  }, [selectedProvider.id, playerUrl, playerReloadKey]);
+  }, [
+    selectedProvider.id,
+    playerUrl,
+    playerReloadKey,
+    playbackGate,
+    tmdbId,
+    mode,
+    season,
+    episode,
+    sendBridgeCommand,
+    onRecordProviderProgress,
+  ]);
 
-  const bridgeRemoteControls: RemotePlayerControlState | null = bridgeState
-    ? {
-        ready: true,
-        paused: bridgeState.paused,
-        muted: bridgeState.muted,
-        volume: bridgeState.volume,
-        isFullscreen,
-        qualities: [],
-        activeQualityValue: null,
-        subtitles: [],
-        activeSubtitleValue: null,
-      }
-    : null;
+  const bridgeRemoteControls: RemotePlayerControlState | null =
+    selectedProvider.id !== 'vidrift' && bridgeState
+      ? {
+          ready: true,
+          paused: bridgeState.paused,
+          muted: bridgeState.muted,
+          volume: bridgeState.volume,
+          isFullscreen,
+          qualities: [],
+          activeQualityValue: null,
+          subtitles: [],
+          activeSubtitleValue: null,
+        }
+      : null;
 
   const handleBridgePlayPause = useCallback(() => {
-    setBridgeState((prev) => (prev ? { ...prev, paused: !prev.paused } : prev));
+    setBridgeState((prev) => {
+      const nextPaused = prev ? !prev.paused : true;
+      if (nextPaused) flushLatestProgress();
+      return prev ? { ...prev, paused: nextPaused } : prev;
+    });
     sendBridgeCommand('toggle');
-  }, [sendBridgeCommand]);
+  }, [sendBridgeCommand, flushLatestProgress]);
   const handleBridgeSeek = useCallback(
     (seconds: number) => sendBridgeCommand('seek', seconds),
     [sendBridgeCommand]
@@ -1011,7 +1387,9 @@ export function VideoPlayer({
 
   // TV Watch Mode, menu closed, remote not in the video yet: any D-pad / OK press puts it there
   useEffect(() => {
-    if (!tvWatchMode || tvMenuOpen || remoteControlMode !== 'button') return;
+    if (!tvWatchMode || tvMenuOpen || remoteControlMode !== 'button' || playbackGate !== 'active') {
+      return;
+    }
     const onKeyDown = (e: KeyboardEvent) => {
       if (!playerUrl || playbackError) return;
       if (document.activeElement === iframeRef.current) return;
@@ -1026,7 +1404,15 @@ export function VideoPlayer({
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [tvWatchMode, tvMenuOpen, remoteControlMode, playerUrl, playbackError, enterPlayerFrameControl]);
+  }, [
+    tvWatchMode,
+    tvMenuOpen,
+    remoteControlMode,
+    playbackGate,
+    playerUrl,
+    playbackError,
+    enterPlayerFrameControl,
+  ]);
 
   // Entering/leaving fullscreen: keep remote focus on the overlay's Play/Pause button
   const prevFullscreenRef = useRef(isFullscreen);
@@ -1060,15 +1446,12 @@ export function VideoPlayer({
         .then((data) => {
           if (!active) return;
           setMovieData(data);
-          onRecordPlaybackStart({
-            tmdbId: data.id,
-            type: 'movie',
-            providerId: selectedProvider.id,
+          latestMetaRef.current = {
             title: data.title,
             posterPath: data.posterPath,
             backdropPath: data.backdropPath,
             releaseYear: data.releaseYear,
-          });
+          };
         })
         .catch((err) => {
           if (!active) return;
@@ -1084,17 +1467,12 @@ export function VideoPlayer({
         .then((data) => {
           if (!active) return;
           setTvData(data);
-          onRecordPlaybackStart({
-            tmdbId: data.id,
-            type: 'tv',
-            providerId: selectedProvider.id,
+          latestMetaRef.current = {
             title: data.title,
             posterPath: data.posterPath,
             backdropPath: data.backdropPath,
             releaseYear: data.releaseYear,
-            season,
-            episode,
-          });
+          };
         })
         .catch((err) => {
           if (!active) return;
@@ -1112,8 +1490,9 @@ export function VideoPlayer({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mode, tmdbId]);
 
-  // Record TV episode or provider switches immediately in watch history
+  // Record playback session entry once active playback begins (not while Resume prompt is pending)
   useEffect(() => {
+    if (playbackGate !== 'active') return;
     if (mode === 'tv' && tvData) {
       onRecordPlaybackStart({
         tmdbId: tvData.id,
@@ -1138,7 +1517,7 @@ export function VideoPlayer({
       });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mode, tvData?.id, movieData?.id, season, episode, selectedProvider.id]);
+  }, [playbackGate, mode, tvData?.id, movieData?.id, season, episode, selectedProvider.id]);
 
   // Load active playback season episodes (used for Prev/Next episode navigation & episode metadata)
   useEffect(() => {
@@ -1320,115 +1699,213 @@ export function VideoPlayer({
   const voteAverage = mode === 'movie' ? movieData?.voteAverage ?? 0 : tvData?.voteAverage ?? 0;
   const saved = isInWatchlist(tmdbId, mode);
 
-  const playerSurface = (
-    <>
-    {playerUrl && !iframeLoaded && !playbackError && (
-      <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#0B0B0F] text-zinc-300 z-10 pointer-events-none">
-        <Loader2 className="w-8 h-8 text-[#E50914] animate-spin mb-3" />
-        <p className="text-sm font-medium">Loading {selectedProvider.name} player...</p>
-      </div>
-    )}
+  const isFireTvNativeBridge = Boolean(
+    (typeof window !== 'undefined' && window.__MARQUEE_IS_TV__) || bridgeState !== null
+  );
+  const resumeCapabilities = getProviderResumeCapabilities(selectedProvider, isFireTvNativeBridge);
+  const promptItem = promptSnapshot ?? savedProgress;
+  const promptCompleted = isMovieCompleted(promptItem);
+  const promptHasResume = hasResumableMovieProgress(promptItem);
 
-    {!urlResolution.ok || playbackError ? (
-      <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center bg-[#0D0D12] z-20">
-        <AlertTriangle className="w-9 h-9 text-[#E50914] mb-3" />
-        <h2 className="font-display text-lg font-bold text-white">
-          {selectedProvider.name} could not load this stream
-        </h2>
-        <p className="mt-1.5 text-sm text-zinc-400 max-w-lg">
-          {!urlResolution.ok ? urlResolution.error : playbackError}
-        </p>
-        <div
-          ref={errorActionsRef}
-          data-tv-row="player-error-actions"
-          className="mt-5 flex flex-wrap items-center justify-center gap-2.5"
-        >
-          {urlResolution.ok && (
+  const playerSurface =
+    playbackGate === 'prompt' && mode === 'movie' && promptItem ? (
+      <div
+        role="dialog"
+        aria-modal="false"
+        aria-label={promptCompleted ? 'Replay Movie' : 'Resume Playback'}
+        className="absolute inset-0 flex flex-col items-center justify-center p-6 sm:p-10 bg-gradient-to-b from-[#141419] via-[#0D0D12] to-[#08080A] z-20 text-center"
+      >
+        <div className="max-w-lg w-full">
+          <p className="text-xs sm:text-sm font-semibold text-[#E50914] mb-2">
+            {promptCompleted ? 'Finished Watching' : 'Resume Playback'}
+          </p>
+          <h2 className="font-display text-2xl sm:text-3xl font-extrabold text-white tracking-tight [text-wrap:balance]">
+            {title || promptItem.title}
+          </h2>
+
+          {promptCompleted ? (
+            <p className="mt-2.5 text-sm sm:text-base text-zinc-300 tabular-nums">
+              Completed · {Math.round(promptItem.progressPercentage)}% watched
+              {promptItem.totalDuration > 0
+                ? ` (${formatPlaybackTime(promptItem.totalDuration)})`
+                : ''}
+            </p>
+          ) : (
+            <>
+              <p className="mt-2.5 text-sm sm:text-base text-zinc-300 tabular-nums">
+                Saved position: <span className="text-white font-semibold">{formatPlaybackTime(promptItem.watchedDuration)}</span>
+                {promptItem.totalDuration > 0
+                  ? ` of ${formatPlaybackTime(promptItem.totalDuration)} · ${Math.round(promptItem.progressPercentage)}%`
+                  : ''}
+              </p>
+              <div className="mt-4 max-w-sm mx-auto h-1.5 rounded-full bg-white/15 overflow-hidden">
+                <div
+                  className="h-full bg-[#E50914]"
+                  style={{ width: `${Math.max(2, Math.min(100, promptItem.progressPercentage))}%` }}
+                />
+              </div>
+            </>
+          )}
+
+          {promptHasResume && !resumeCapabilities.supportsAutoSeek && (
+            <p className="mt-3 text-xs text-amber-300/90 leading-relaxed">
+              {selectedProvider.name} starts at 0:00 in standard web browsers. Select Resume to open with your saved timestamp reference ({formatPlaybackTime(promptItem.watchedDuration)}), or switch to VidRift for automatic timestamp seek.
+            </p>
+          )}
+
+          <div
+            data-tv-row="resume-prompt-actions"
+            className="mt-6 flex flex-wrap items-center justify-center gap-3"
+          >
+            {promptHasResume && (
+              <button
+                type="button"
+                data-tv-autofocus="true"
+                onClick={handleConfirmResume}
+                className="min-h-[44px] px-6 py-2.5 rounded-lg bg-[#E50914] hover:bg-[#F40A17] text-white text-sm font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+              >
+                <Play className="w-4 h-4 fill-current" />
+                <span>Resume from {formatPlaybackTime(promptItem.watchedDuration)}</span>
+              </button>
+            )}
+
             <button
               type="button"
-              data-tv-autofocus="true"
-              onClick={() => {
-                setPlaybackError(null);
-                setPlayerReloadKey((k) => k + 1);
-              }}
-              className="min-h-[40px] px-4 py-2 rounded-lg bg-[#E50914] hover:bg-[#F40A17] text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2 cursor-pointer"
+              data-tv-autofocus={promptCompleted ? 'true' : undefined}
+              onClick={handleStartFromBeginning}
+              className={`min-h-[44px] px-5 py-2.5 rounded-lg text-sm font-semibold inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white ${
+                promptCompleted
+                  ? 'bg-[#E50914] hover:bg-[#F40A17] text-white'
+                  : 'bg-white/12 hover:bg-white/20 border border-white/15 text-white'
+              }`}
             >
               <RotateCcw className="w-4 h-4" />
-              <span>Retry {selectedProvider.name}</span>
+              <span>{promptCompleted ? 'Replay from Beginning' : 'Start from Beginning'}</span>
             </button>
-          )}
-          {selectedProvider.serverOptions &&
-            selectedProvider.serverOptions
-              .filter((opt) => opt.value !== activeProviderServer)
-              .slice(0, 3)
-              .map((opt) => (
-                <button
-                  key={`err-srv-${opt.value}`}
-                  type="button"
-                  onClick={() => handleSelectProviderServer(opt.value)}
-                  className="min-h-[40px] px-4 py-2 rounded-lg bg-white/12 hover:bg-white/20 border border-white/15 text-white text-xs sm:text-sm font-medium transition-colors cursor-pointer"
-                >
-                  Try {opt.label}
-                </button>
-              ))}
-          {fallbackProviders.slice(0, 4).map((provider, idx) => (
+
             <button
-              key={provider.id}
               type="button"
-              data-tv-autofocus={!urlResolution.ok && idx === 0 ? 'true' : undefined}
-              onClick={() => handleSelectProvider(provider.id)}
-              className="min-h-[40px] px-4 py-2 rounded-lg bg-white/10 hover:bg-white/18 border border-white/12 text-white text-xs sm:text-sm font-medium transition-colors cursor-pointer"
+              onClick={onBack}
+              className="min-h-[44px] px-4 py-2.5 rounded-lg bg-white/6 hover:bg-white/14 border border-white/10 text-zinc-300 text-sm font-medium inline-flex items-center gap-2 transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
             >
-              Switch to {provider.name}
+              <ArrowLeft className="w-4 h-4" />
+              <span>Back</span>
             </button>
-          ))}
+          </div>
         </div>
       </div>
     ) : (
-      <iframe
-        ref={iframeRef}
-        key={`${selectedProvider.id}-${playerUrl}-${playerReloadKey}`}
-        tabIndex={0}
-        data-tv-focusable="true"
-        data-tv-autofocus="true"
-        src={playerUrl ?? undefined}
-        title={
-          title
-            ? mode === 'tv'
-              ? `${title} Season ${season} Episode ${episode} (${selectedProvider.name})`
-              : `${title} (${selectedProvider.name})`
-            : `${selectedProvider.name} Video Player`
-        }
-        allow={selectedProvider.embedConfig.allow}
-        allowFullScreen={selectedProvider.embedConfig.allowFullScreen}
-        referrerPolicy={selectedProvider.embedConfig.referrerPolicy}
-        onFocus={() => {
-          setPlayerFrameActive(true);
-          window.MarqueeNative?.setIframeFocused?.(true);
-        }}
-        onBlur={() => {
-          window.requestAnimationFrame(() => {
-            if (document.activeElement !== iframeRef.current) {
-              setPlayerFrameActive(false);
-              window.MarqueeNative?.setIframeFocused?.(false);
-            }
-          });
-        }}
-        onLoad={() => {
-          setIframeLoaded(true);
-          tryInitialPlayerFocus();
-        }}
-        onError={() =>
-          setPlaybackError(
-            `${selectedProvider.name} failed to load in the player frame. Choose another source below.`
-          )
-        }
-        className="w-full h-full border-0"
-      />
-    )}
+      <>
+        {playerUrl && !iframeLoaded && !playbackError && (
+          <div className="absolute inset-0 flex flex-col items-center justify-center bg-[#0B0B0F] text-zinc-300 z-10 pointer-events-none">
+            <Loader2 className="w-8 h-8 text-[#E50914] animate-spin mb-3" />
+            <p className="text-sm font-medium">
+              {activeResumeTarget > 2
+                ? `Loading ${selectedProvider.name} at ${formatPlaybackTime(activeResumeTarget)}...`
+                : `Loading ${selectedProvider.name} player...`}
+            </p>
+          </div>
+        )}
 
-    </>
-  );
+        {!urlResolution.ok || playbackError ? (
+          <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center bg-[#0D0D12] z-20">
+            <AlertTriangle className="w-9 h-9 text-[#E50914] mb-3" />
+            <h2 className="font-display text-lg font-bold text-white">
+              {selectedProvider.name} could not load this stream
+            </h2>
+            <p className="mt-1.5 text-sm text-zinc-400 max-w-lg">
+              {!urlResolution.ok ? urlResolution.error : playbackError}
+            </p>
+            <div
+              ref={errorActionsRef}
+              data-tv-row="player-error-actions"
+              className="mt-5 flex flex-wrap items-center justify-center gap-2.5"
+            >
+              {urlResolution.ok && (
+                <button
+                  type="button"
+                  data-tv-autofocus="true"
+                  onClick={() => {
+                    setPlaybackError(null);
+                    setPlayerReloadKey((k) => k + 1);
+                  }}
+                  className="min-h-[40px] px-4 py-2 rounded-lg bg-[#E50914] hover:bg-[#F40A17] text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2 cursor-pointer"
+                >
+                  <RotateCcw className="w-4 h-4" />
+                  <span>Retry {selectedProvider.name}</span>
+                </button>
+              )}
+              {selectedProvider.serverOptions &&
+                selectedProvider.serverOptions
+                  .filter((opt) => opt.value !== activeProviderServer)
+                  .slice(0, 3)
+                  .map((opt) => (
+                    <button
+                      key={`err-srv-${opt.value}`}
+                      type="button"
+                      onClick={() => handleSelectProviderServer(opt.value)}
+                      className="min-h-[40px] px-4 py-2 rounded-lg bg-white/12 hover:bg-white/20 border border-white/15 text-white text-xs sm:text-sm font-medium transition-colors cursor-pointer"
+                    >
+                      Try {opt.label}
+                    </button>
+                  ))}
+              {fallbackProviders.slice(0, 4).map((provider, idx) => (
+                <button
+                  key={provider.id}
+                  type="button"
+                  data-tv-autofocus={!urlResolution.ok && idx === 0 ? 'true' : undefined}
+                  onClick={() => handleSelectProvider(provider.id)}
+                  className="min-h-[40px] px-4 py-2 rounded-lg bg-white/10 hover:bg-white/18 border border-white/12 text-white text-xs sm:text-sm font-medium transition-colors cursor-pointer"
+                >
+                  Switch to {provider.name}
+                </button>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <iframe
+            ref={iframeRef}
+            key={`${selectedProvider.id}-${playerUrl}-${playerReloadKey}`}
+            tabIndex={0}
+            data-tv-focusable="true"
+            data-tv-autofocus="true"
+            src={playerUrl ?? undefined}
+            title={
+              title
+                ? mode === 'tv'
+                  ? `${title} Season ${season} Episode ${episode} (${selectedProvider.name})`
+                  : `${title} (${selectedProvider.name})`
+                : `${selectedProvider.name} Video Player`
+            }
+            allow={selectedProvider.embedConfig.allow}
+            allowFullScreen={selectedProvider.embedConfig.allowFullScreen}
+            referrerPolicy={selectedProvider.embedConfig.referrerPolicy}
+            onFocus={() => {
+              setPlayerFrameActive(true);
+              window.MarqueeNative?.setIframeFocused?.(true);
+            }}
+            onBlur={() => {
+              window.requestAnimationFrame(() => {
+                if (document.activeElement !== iframeRef.current) {
+                  setPlayerFrameActive(false);
+                  window.MarqueeNative?.setIframeFocused?.(false);
+                }
+              });
+            }}
+            onLoad={() => {
+              setIframeLoaded(true);
+              tryInitialPlayerFocus();
+            }}
+            onError={() =>
+              setPlaybackError(
+                `${selectedProvider.name} failed to load in the player frame. Choose another source below.`
+              )
+            }
+            className="w-full h-full border-0"
+          />
+        )}
+      </>
+    );
 
   if (tvWatchMode) {
     const usableVidriftServers = vidriftServers.filter((srv) => srv.state !== 'failed');
@@ -1452,6 +1929,18 @@ export function VideoPlayer({
 
     const menuItems: TvMenuItem[] = [
       { id: 'resume', label: 'Resume', onSelect: (menu) => menu.close(true) },
+      ...(mode === 'movie'
+        ? [
+            {
+              id: 'restart',
+              label: 'Start from Beginning',
+              onSelect: (menu: TvMenuApi) => {
+                menu.close(false);
+                handleStartFromBeginning();
+              },
+            },
+          ]
+        : []),
     ];
 
     if (mode === 'tv') {
@@ -1658,12 +2147,18 @@ export function VideoPlayer({
       {
         id: 'details',
         label: 'Details',
-        onSelect: () => onOpenDetails(tmdbId, mode),
+        onSelect: () => {
+          flushLatestProgress();
+          onOpenDetails(tmdbId, mode);
+        },
       },
       {
         id: 'exit',
         label: 'Exit Player',
-        onSelect: () => onBack(),
+        onSelect: () => {
+          flushLatestProgress();
+          onBack();
+        },
       }
     );
 
@@ -1891,11 +2386,34 @@ export function VideoPlayer({
         </div>
       )}
 
-      {!selectedProvider.supportsProgressTracking && (
+      {!resumeCapabilities.tracksProgress && (
         <p className="mb-2 text-xs text-zinc-400">
-          Progress auto-sync is not supported by {selectedProvider.name}. Playback works normally; use VidLink, BingeAPI, or VidRift to sync Continue Watching progress.
+          Playback position auto-sync is unavailable for {selectedProvider.name} in standard web browsers. Switch to VidLink, BingeAPI, VidRift, or Viduki (or use the ROCKY Fire TV app) for automatic Continue Watching progress.
         </p>
       )}
+
+      {playbackGate === 'active' &&
+        mode === 'movie' &&
+        activeResumeTarget > 2 &&
+        !resumeCapabilities.supportsAutoSeek && (
+          <div
+            role="status"
+            className="mb-3 rounded-lg bg-amber-500/10 border border-amber-500/30 px-3.5 py-2 text-xs text-amber-200 flex flex-wrap items-center justify-between gap-2.5"
+          >
+            <span>
+              Saved resume point: <strong className="text-white tabular-nums">{formatPlaybackTime(activeResumeTarget)}</strong> — {selectedProvider.name} cannot seek externally in standard web browsers.
+            </span>
+            {selectedProvider.id !== 'vidrift' && (
+              <button
+                type="button"
+                onClick={() => handleSelectProvider('vidrift')}
+                className="min-h-[32px] px-3 py-1 rounded-md bg-[#E50914] hover:bg-[#F40A17] text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
+              >
+                Auto-Resume with VidRift
+              </button>
+            )}
+          </div>
+        )}
 
       <p className="mb-3 text-xs text-zinc-400">
         Remote in the video: OK = Play/Pause, Left/Right = skip 10s (hold to skip faster), Up/Down = show

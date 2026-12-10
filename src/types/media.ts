@@ -115,6 +115,8 @@ export interface EpisodeProgressEntry {
   lastUpdated: number;
 }
 
+export type PlaybackStartMode = 'prompt' | 'resume' | 'beginning';
+
 export interface WatchProgressItem {
   tmdbId: number;
   type: MediaType;
@@ -126,6 +128,8 @@ export interface WatchProgressItem {
   watchedDuration: number;
   totalDuration: number;
   progressPercentage: number;
+  completed?: boolean;
+  lastWatchedAt?: number;
   lastWatchedSeason?: number;
   lastWatchedEpisode?: number;
   episodeProgress: Record<string, EpisodeProgressEntry>;

@@ -16,7 +16,7 @@
 //   Back is intercepted when an in-player popup menu is open (closes the menu and restores
 //   focus to its trigger button); otherwise Back opens Marquee's player side menu.
 //
-//   Marquee page -> player:  postMessage({ __mq: 'cmd', action: 'toggle'|'play'|'pause'|'seek'|'mute'|'volume'|'close-menu', value })
+//   Marquee page -> player:  postMessage({ __mq: 'cmd', action: 'toggle'|'play'|'pause'|'seek'|'seek-to'|'mute'|'volume'|'close-menu', value })
 //   player -> Marquee page:  postMessage({ __mq: 'state', paused, muted, volume, currentTime, duration })
 //                            postMessage({ __mq: 'ui-state', controlsActive, menuOpen })
 // Frames without the video forward keys and commands to their player child frame.
@@ -717,10 +717,44 @@
   };
 
   // ---------- commands from the Marquee page ----------
+  let pendingSeekTo = null;
+  let pendingSeekToAt = 0;
+
+  const applyPendingSeekTo = (v) => {
+    if (pendingSeekTo === null) return false;
+    if (Date.now() - pendingSeekToAt > 20000) {
+      pendingSeekTo = null;
+      return false;
+    }
+    if (!v || !hasMedia(v) || !Number.isFinite(v.duration) || v.duration <= 0) return false;
+    const max = Math.max(0, v.duration - 1);
+    const target = Math.max(0, Math.min(max, pendingSeekTo));
+    if (Math.abs((v.currentTime || 0) - target) <= 2.5) {
+      pendingSeekTo = null;
+      return true;
+    }
+    try {
+      v.currentTime = target;
+    } catch (e) {}
+    return true;
+  };
+
   const runCommand = (cmd) => {
     if (cmd.action === 'close-menu') {
       if (closeActiveMenu()) return;
       postToChild(cmd);
+      return;
+    }
+
+    if (cmd.action === 'seek-to') {
+      if (typeof cmd.value === 'number' && Number.isFinite(cmd.value)) {
+        pendingSeekTo = Math.max(0, cmd.value);
+        pendingSeekToAt = Date.now();
+        const targetVideo = bigVideo();
+        applyPendingSeekTo(targetVideo);
+        postToChild(cmd);
+        report();
+      }
       return;
     }
 
@@ -741,6 +775,7 @@
         v.pause();
         break;
       case 'seek':
+        pendingSeekTo = null;
         if (typeof cmd.value === 'number') seek(v, cmd.value);
         break;
       case 'mute':
@@ -973,6 +1008,9 @@
   const report = () => {
     const v = bigVideo();
     if (!v || !hasMedia(v)) return;
+    if (pendingSeekTo !== null) {
+      applyPendingSeekTo(v);
+    }
     const state = {
       __mq: 'state',
       paused: v.paused || v.ended,
@@ -988,8 +1026,17 @@
       window.top.postMessage(state, '*');
     } catch (e) {}
   };
-  for (const t of ['play', 'pause', 'ended', 'volumechange', 'loadedmetadata', 'seeked']) {
-    document.addEventListener(t, report, true);
+  for (const t of ['play', 'pause', 'ended', 'volumechange', 'loadedmetadata', 'canplay', 'playing', 'seeked']) {
+    document.addEventListener(
+      t,
+      () => {
+        if (pendingSeekTo !== null && (t === 'loadedmetadata' || t === 'canplay' || t === 'playing')) {
+          applyPendingSeekTo(bigVideo());
+        }
+        report();
+      },
+      true
+    );
   }
   setInterval(report, 1000);
 })();

@@ -21,6 +21,7 @@ import type {
   MediaType,
   WatchProgressItem,
 } from '../types/media';
+import { formatPlaybackTime, hasResumableMovieProgress } from '../utils/watchProgress';
 import { ContentRow } from './ContentRow';
 import {
   EmptyState,
@@ -401,24 +402,35 @@ export function HomePage({
             actionLabel="View All"
             onAction={() => onNavigate({ view: 'continue-watching' })}
           >
-            {continueWatchingItems.map((item) => (
-              <MovieCard
-                key={`cw-fallback-${item.type}-${item.tmdbId}`}
-                id={item.tmdbId}
-                mediaType={item.type}
-                title={item.title}
-                posterPath={item.posterPath}
-                releaseYear={item.releaseYear}
-                progressPercentage={item.progressPercentage}
-                subtitleOverride={
-                  item.type === 'tv' && item.lastWatchedSeason && item.lastWatchedEpisode
-                    ? `S${item.lastWatchedSeason} E${item.lastWatchedEpisode}`
-                    : item.releaseYear || 'Movie'
-                }
-                onSelect={() => onResumeProgressItem(item)}
-                onPlay={() => onResumeProgressItem(item)}
-              />
-            ))}
+            {continueWatchingItems.map((item) => {
+              const subtitle =
+                item.type === 'tv' && item.lastWatchedSeason && item.lastWatchedEpisode
+                  ? `S${item.lastWatchedSeason} E${item.lastWatchedEpisode}${
+                      item.watchedDuration > 0 && item.totalDuration > 0
+                        ? ` · ${formatPlaybackTime(item.watchedDuration)}`
+                        : ''
+                    }`
+                  : item.type === 'movie' && hasResumableMovieProgress(item)
+                    ? `${formatPlaybackTime(item.watchedDuration)} · ${Math.round(
+                        item.progressPercentage
+                      )}%`
+                    : item.releaseYear || 'Movie';
+
+              return (
+                <MovieCard
+                  key={`cw-fallback-${item.type}-${item.tmdbId}`}
+                  id={item.tmdbId}
+                  mediaType={item.type}
+                  title={item.title}
+                  posterPath={item.posterPath}
+                  releaseYear={item.releaseYear}
+                  progressPercentage={item.progressPercentage}
+                  subtitleOverride={subtitle}
+                  onSelect={() => onResumeProgressItem(item)}
+                  onPlay={() => onResumeProgressItem(item)}
+                />
+              );
+            })}
           </ContentRow>
         )}
       </div>
@@ -523,11 +535,15 @@ export function HomePage({
                   ? `S${item.lastWatchedSeason} E${item.lastWatchedEpisode}${
                       item.progressPercentage > 0 ? ` · ${Math.round(item.progressPercentage)}%` : ''
                     }`
-                  : item.progressPercentage > 0
-                    ? `${item.releaseYear ? `${item.releaseYear} · ` : ''}${Math.round(
+                  : item.type === 'movie' && hasResumableMovieProgress(item)
+                    ? `${formatPlaybackTime(item.watchedDuration)} · ${Math.round(
                         item.progressPercentage
                       )}%`
-                    : item.releaseYear || 'Movie';
+                    : item.progressPercentage > 0
+                      ? `${item.releaseYear ? `${item.releaseYear} · ` : ''}${Math.round(
+                          item.progressPercentage
+                        )}%`
+                      : item.releaseYear || 'Movie';
 
               return (
                 <MovieCard
