@@ -411,6 +411,8 @@ export function VideoPlayer({
       // Back from the video lands on the remote bar just below it (when shown)
       const target = overlayPrimaryRef.current ?? controlPlayerBtnRef.current ?? backBtnRef.current;
       target?.focus({ preventScroll: true });
+      // Bring it on screen, so the highlight is visible and Up / Down move from where you can see
+      target?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
     });
   }, []);
 
@@ -1943,7 +1945,9 @@ export function VideoPlayer({
             ref={iframeRef}
             key={`${selectedProvider.id}-${playerUrl}-${playerReloadKey}`}
             tabIndex={0}
-            data-tv-focusable="true"
+            // TV small screen: the D-pad moves past the video (it would keep every Up / Down press,
+            // so the sources above could never be reached). The bar's "Player" button enters it.
+            data-tv-focusable={isTvDevice && !tvWatchMode ? 'false' : 'true'}
             data-tv-autofocus="true"
             src={playerUrl ?? undefined}
             title={
