@@ -5,41 +5,37 @@
 //   VIDEO MODE (default, nothing highlighted)
 //     OK / Play-Pause      play / pause
 //     Left / Right         skip 10s (hold: 30s steps)
-//     Down / Up            show the player's controls and enter CONTROLS MODE
-//   CONTROLS MODE (a player control is highlighted with a white + red focus ring)
-//     arrows               move focus between controls (clamped on Left/Right/Down edges)
-//     Up at top row        return to VIDEO MODE (when no settings menu is open)
-//     OK                   press control; popups/submenus push onto menuStack, highlighting
-//                          the currently active option and restoring focus to the trigger on close
-//     Volume control       Up/Down (or Left/Right on a horizontal volume slider) adjusts volume
-//     Seek bar             Left/Right skips 10s (hold: 30s steps)
-//   Back is intercepted when an in-player popup menu is open (closes the menu and restores
-//   focus to its trigger button); otherwise Back opens Marquee's player side menu.
+//     Down / Up            show the player's controls and highlight the nearest one
+//   CONTROLS MODE (a player button is highlighted with a red ring)
+//     arrows               move the highlight between the player's own buttons (CC, settings, volume...)
+//     OK                   press it; a menu it opens (CC / quality / settings) gets the highlight
+//     Up / Down on a volume control: volume up / down; Left / Right on the seek bar: skip
+//     Up past the top row, or ~15s without a press, returns to VIDEO MODE (other edges stop)
+//   BACK (sent by the Marquee page as cmd 'back' while a control is highlighted)
+//     a player menu is open: close it and highlight the button that opened it
+//     otherwise: clear the highlight (back to VIDEO MODE)
+//   With nothing highlighted, Back opens Marquee's side menu (handled by the page).
 //
-//   Marquee page -> player:  postMessage({ __mq: 'cmd', action: 'toggle'|'play'|'pause'|'seek'|'seek-to'|'mute'|'volume'|'close-menu', value })
+//   Marquee page -> player:  postMessage({ __mq: 'cmd', action: 'toggle'|'play'|'pause'|'seek'|'seek-to'|'mute'|'volume'|'back'|'close-menu', value })
 //   player -> Marquee page:  postMessage({ __mq: 'state', paused, muted, volume, currentTime, duration })
-//                            postMessage({ __mq: 'ui-state', controlsActive, menuOpen })
+//                            postMessage({ __mq: 'ui-state', controlsActive, menuOpen })  (what Back should do)
 // Frames without the video forward keys and commands to their player child frame.
 (() => {
   if (window.__marqueeBridge) return;
-  window.__marqueeBridge = 2;
+  window.__marqueeBridge = 3;
   if (window === window.top) return; // the Marquee page itself handles its own keys
 
   const MIN_VIDEO_WIDTH = 240;
   const MIN_CHILD_FRAME_HEIGHT = 135;
   const CONTROLS_IDLE_MS = 15000;
   const HL = '__mq-hl';
-
   let lastRepeatAt = 0;
-  let current = null; // highlighted player control or null
-  let controlsActive = false;
-  let lastControlSig = null;
-  let lastControlRect = null;
-  let menuStack = []; // [{ trigger, items, sig }]
+  let current = null; // highlighted player control (controls mode) or null (video mode)
   let idleTimer = 0;
   let wakeTimer = 0;
-  let rebindTimer = 0;
-  let lastUiStateSig = '';
+  // Open player menus (CC / quality / settings), innermost last:
+  // { trigger: the control that opened it, before: controls visible before it opened }
+  const menuStack = [];
 
   // ---------- helpers ----------
   const bigVideo = () => {
@@ -95,16 +91,6 @@
     }
   };
 
-  const reportUiState = () => {
-    const menuOpen = menuStack.length > 0;
-    const sig = `${controlsActive ? 1 : 0}|${menuOpen ? 1 : 0}`;
-    if (sig === lastUiStateSig) return;
-    lastUiStateSig = sig;
-    try {
-      window.top.postMessage({ __mq: 'ui-state', controlsActive, menuOpen }, '*');
-    } catch (e) {}
-  };
-
   const pointerAt = (el, types) => {
     const r = el.getBoundingClientRect();
     const at = {
@@ -121,6 +107,9 @@
     }
   };
 
+  const PLAYER_ROOTS =
+    '.jw-wrapper,.jwplayer,.plyr,.art-video-player,.video-js,.vjs-control-bar,media-player,media-controller,[data-player],#player';
+
   // Players hide their controls without pointer movement; fake some over the video
   const wake = () => {
     const v = bigVideo();
@@ -128,6 +117,8 @@
     if (!target) return;
     pointerAt(target, ['pointermove', 'mousemove']);
     if (v && v.parentElement) pointerAt(v.parentElement, ['pointermove', 'mousemove']);
+    const root = document.querySelector(PLAYER_ROOTS);
+    if (root && root !== target) pointerAt(root, ['pointermove', 'mousemove']);
   };
 
   const press = (el) => {
@@ -164,12 +155,12 @@
   // ---------- highlight & spatial navigation over the player's own controls ----------
   // Highlight with inline styles: page stylesheets can't reach controls inside shadow DOM
   const HL_PROPS = [
-    ['outline', '3px solid #ffffff'],
+    ['outline', '3px solid #E50914'],
     ['outline-offset', '2px'],
-    ['box-shadow', '0 0 0 6px rgba(229,9,20,0.92), 0 0 14px rgba(0,0,0,0.85)'],
+    ['box-shadow', '0 0 0 6px rgba(229,9,20,.45)'],
   ];
   const markOn = (el) => {
-    if (!el || el.__mqSaved) return;
+    if (el.__mqSaved) return;
     el.__mqSaved = HL_PROPS.map(([prop]) => [
       prop,
       el.style.getPropertyValue(prop),
@@ -205,53 +196,20 @@
     '[role=tab]',
     '[tabindex]:not([tabindex="-1"])',
     '[onclick]',
-    '.jw-icon',
-    '.jw-settings-content-item',
-    '.jw-settings-submenu-button',
-    '.jw-settings-close',
-    '.art-control',
-    '.art-setting-item',
-    '.art-selector-item',
-    '.plyr__control',
-    '.vjs-control',
-    '.vjs-menu-item',
-    'media-play-button',
-    'media-mute-button',
-    'media-volume-range',
-    'media-time-range',
-    'media-captions-button',
-    'media-settings-button',
-    'media-fullscreen-button',
-    'media-menu-button',
-    'media-radio',
   ].join(',');
-
-  // Volume, settings, captions, quality, audio & fullscreen controls are often plain divs:
-  // match them by label or class unless they are an inner decorative part of a real button/slider
+  // Volume / mute controls are often plain divs: match them by label or class, unless they are
+  // just a part (icon, fill bar) of a real button or slider
   const EXTRA_SEL = [
     '[aria-label*="volume" i]',
     '[aria-label*="mute" i]',
-    '[aria-label*="setting" i]',
-    '[aria-label*="quality" i]',
-    '[aria-label*="subtitle" i]',
-    '[aria-label*="caption" i]',
-    '[aria-label*="audio" i]',
-    '[aria-label*="speed" i]',
-    '[aria-label*="fullscreen" i]',
     '[title*="volume" i]',
     '[title*="mute" i]',
-    '[title*="setting" i]',
-    '[title*="quality" i]',
-    '[title*="subtitle" i]',
-    '[title*="caption" i]',
-    '[title*="fullscreen" i]',
     '[class*="volume" i]',
     '[class*="mute" i]',
   ].join(',');
   const CORE_SEL = SEL;
 
   const isShown = (el) => {
-    if (!el || !el.isConnected) return false;
     const r = el.getBoundingClientRect();
     if (r.width < 6 || r.height < 6) return false;
     if (r.right <= 0 || r.bottom <= 0 || r.left >= innerWidth || r.top >= innerHeight) return false;
@@ -259,35 +217,26 @@
     for (let n = el, i = 0; n && n.nodeType === 1 && i < 10; n = up(n), i++) {
       const s = getComputedStyle(n);
       if (s.display === 'none' || s.visibility === 'hidden' || parseFloat(s.opacity) < 0.05) return false;
-      if (i === 0 && s.pointerEvents === 'none') return false;
     }
     return true;
   };
 
   const candidates = () => {
     const frameArea = innerWidth * innerHeight;
-    const seen = new Set();
+    const list = [];
     const all = [];
     const collect = (root, depth) => {
-      for (const el of root.querySelectorAll(CORE_SEL + ',' + EXTRA_SEL)) {
-        if (!seen.has(el)) {
-          seen.add(el);
-          all.push(el);
-        }
-      }
+      for (const el of root.querySelectorAll(CORE_SEL + ',' + EXTRA_SEL)) all.push(el);
       if (depth > 4) return;
       for (const host of root.querySelectorAll('*')) {
         if (host.shadowRoot) collect(host.shadowRoot, depth + 1);
       }
     };
     collect(document, 0);
-
-    const list = [];
     for (const el of all) {
       if (el.tagName === 'VIDEO' || el.tagName === 'IFRAME') continue;
-      if (el.namespaceURI === 'http://www.w3.org/2000/svg') continue;
       if (!el.matches(CORE_SEL) && el.parentElement && el.parentElement.closest(CORE_SEL)) continue;
-      if (el.disabled || el.getAttribute('aria-disabled') === 'true') continue;
+      if (el.disabled) continue;
       const r = el.getBoundingClientRect();
       if (r.width * r.height > frameArea * 0.4) continue; // invisible click layers over the video
       if (!isShown(el)) continue;
@@ -306,61 +255,12 @@
     return { left: x, right: x, top: y, bottom: y, width: 0, height: 0 };
   };
 
-  const describe = (el) =>
-    [
-      el.getAttribute('aria-label'),
-      el.getAttribute('title'),
-      el.id,
-      String(el.className && el.className.baseVal === undefined ? el.className : ''),
-    ]
-      .filter(Boolean)
-      .join(' ');
-
-  const sigOf = (el) => ({
-    tag: el.tagName,
-    role: el.getAttribute('role') || '',
-    id: el.id || '',
-    label: (el.getAttribute('aria-label') || el.getAttribute('title') || '').trim(),
-    cls: String(el.className && el.className.baseVal === undefined ? el.className : '').trim(),
-  });
-
-  const findBestBySig = (sig, prevRect, list) => {
-    if (!list.length) return null;
-    if (!sig) return list[0];
-    let best = null;
-    let bestScore = -Infinity;
-    const px = prevRect ? (prevRect.left + prevRect.right) / 2 : innerWidth / 2;
-    const py = prevRect ? (prevRect.top + prevRect.bottom) / 2 : innerHeight / 2;
-
-    for (const el of list) {
-      let score = 0;
-      if (sig.id && el.id === sig.id) score += 100;
-      const lbl = (el.getAttribute('aria-label') || el.getAttribute('title') || '').trim();
-      if (sig.label && lbl === sig.label) score += 70;
-      else if (sig.label && lbl && (lbl.includes(sig.label) || sig.label.includes(lbl))) score += 35;
-      if (sig.role && (el.getAttribute('role') || '') === sig.role) score += 20;
-      if (el.tagName === sig.tag) score += 10;
-      const cls = String(el.className && el.className.baseVal === undefined ? el.className : '').trim();
-      if (sig.cls && cls === sig.cls) score += 25;
-
-      const r = rectOf(el);
-      const dist = Math.hypot(r.left + r.width / 2 - px, r.top + r.height / 2 - py);
-      score -= dist * 0.08;
-      if (score > bestScore) {
-        bestScore = score;
-        best = el;
-      }
-    }
-    return best;
-  };
-
   const findNext = (from, dir, list) => {
     const fx = (from.left + from.right) / 2;
     const fy = (from.top + from.bottom) / 2;
     let best = null;
     let bestScore = Infinity;
     for (const el of list) {
-      if (el === current) continue;
       const r = rectOf(el);
       const cx = r.left + r.width / 2;
       const cy = r.top + r.height / 2;
@@ -392,61 +292,105 @@
     return best;
   };
 
-  const syncMenuStack = () => {
-    while (menuStack.length > 0) {
-      const top = menuStack[menuStack.length - 1];
-      const liveItems = top.items.filter((el) => el.isConnected && isShown(el));
-      if (liveItems.length > 0) {
-        top.items = liveItems;
-        break;
-      }
-      menuStack.pop();
-    }
-  };
-
-  const activeScopeList = () => {
-    syncMenuStack();
-    if (menuStack.length > 0) {
-      return menuStack[menuStack.length - 1].items;
-    }
-    return candidates();
-  };
-
   const clearHighlight = () => {
     markOff(current);
     current = null;
-    controlsActive = false;
-    lastControlSig = null;
-    lastControlRect = null;
-    menuStack = [];
+    menuStack.length = 0;
     clearTimeout(idleTimer);
     clearInterval(wakeTimer);
-    clearTimeout(rebindTimer);
-    reportUiState();
+    reportUi();
   };
+
+  // Tell the Marquee page what Back should do (close a player menu / clear the highlight)
+  let lastUi = '';
+  const reportUi = () => {
+    const ui = { __mq: 'ui-state', controlsActive: Boolean(current), menuOpen: menuStack.length > 0 };
+    const sig = ui.controlsActive + '|' + ui.menuOpen;
+    if (sig === lastUi) return;
+    lastUi = sig;
+    try {
+      window.top.postMessage(ui, '*');
+    } catch (e) {}
+  };
+
+  // Controls of an open player menu: what is visible now that was not before it opened
+  const menuScope = (frame, list) => list.filter((el) => !frame.before.has(el));
+
+  // Drop menus that closed by themselves (e.g. after picking an option); returns the trigger of
+  // the outermost menu that closed, so the highlight can go back to it
+  const pruneMenus = (list) => {
+    let trigger = null;
+    while (menuStack.length && !menuScope(menuStack[menuStack.length - 1], list).length) {
+      trigger = menuStack.pop().trigger;
+    }
+    return trigger;
+  };
+
+  // Run check() now and again as the page changes (DOM mutations) and at a few set times,
+  // until it returns true or maxMs passes. Catches controls and menus that fade / animate in.
+  const watchFor = (check, maxMs, onTimeout) => {
+    let done = false;
+    let debounce = 0;
+    const timers = [];
+    let observer = null;
+    const finish = () => {
+      done = true;
+      clearTimeout(debounce);
+      for (const t of timers) clearTimeout(t);
+      if (observer) observer.disconnect();
+    };
+    const run = () => {
+      if (done) return;
+      if (check()) finish();
+    };
+    try {
+      observer = new MutationObserver(() => {
+        clearTimeout(debounce);
+        debounce = setTimeout(run, 40);
+      });
+      observer.observe(document.documentElement, {
+        subtree: true,
+        childList: true,
+        attributes: true,
+        attributeFilter: ['class', 'style', 'hidden', 'aria-hidden', 'aria-expanded', 'open'],
+      });
+    } catch (e) {}
+    for (const t of [90, 200, 360, 520]) if (t < maxMs) timers.push(setTimeout(run, t));
+    timers.push(
+      setTimeout(() => {
+        if (done) return;
+        run();
+        if (!done) {
+          finish();
+          if (onTimeout) onTimeout();
+        }
+      }, maxMs)
+    );
+  };
+
+  const isActiveOption = (el) =>
+    el.getAttribute('aria-checked') === 'true' ||
+    el.getAttribute('aria-selected') === 'true' ||
+    (el.getAttribute('aria-current') && el.getAttribute('aria-current') !== 'false') ||
+    /(^|[\s_-])(active|selected|checked|current)($|[\s_-])/i.test(
+      typeof el.className === 'string' ? el.className : ''
+    );
 
   const touchIdle = () => {
     clearTimeout(idleTimer);
-    if (menuStack.length > 0) return; // keep focus alive while navigating an open menu
     idleTimer = setTimeout(() => {
-      if (menuStack.length === 0) clearHighlight();
+      if (menuStack.length === 0) clearHighlight(); // never drop out of an open player menu
+      else touchIdle();
     }, CONTROLS_IDLE_MS);
   };
 
   const highlight = (el) => {
-    if (!el) return;
     if (current && current !== el) {
       markOff(current);
       pointerAt(current, ['pointerout', 'mouseout', 'pointerleave', 'mouseleave']);
     }
     current = el;
-    controlsActive = true;
-    lastControlSig = sigOf(el);
-    lastControlRect = rectOf(el);
     markOn(el);
-    try {
-      el.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-    } catch (e) {}
     pointerAt(el, ['pointerover', 'mouseover', 'pointerenter', 'mouseenter', 'pointermove', 'mousemove']);
     try {
       el.focus({ preventScroll: true });
@@ -454,216 +398,139 @@
     touchIdle();
     clearInterval(wakeTimer);
     wakeTimer = setInterval(() => {
-      if (controlsActive) wake();
-    }, 1500);
-    reportUiState();
+      if (current) wake();
+    }, 2000);
+    reportUi();
   };
 
   const isSlider = (el) =>
-    el.getAttribute('role') === 'slider' ||
-    (el.tagName === 'INPUT' && el.type === 'range') ||
-    /\b(slider|range|seekbar|volume-?bar)\b/i.test(String(el.className || ''));
+    el.getAttribute('role') === 'slider' || (el.tagName === 'INPUT' && el.type === 'range');
 
   const isSeekSlider = (el) => {
     const text = ((el.getAttribute('aria-label') || '') + ' ' + (el.className || '')).toLowerCase();
     if (/seek|progress|time|scrub|position/.test(text)) return true;
-    return el.getBoundingClientRect().width > innerWidth * 0.38;
+    return el.getBoundingClientRect().width > innerWidth * 0.4;
   };
 
+  const describe = (el) =>
+    [el.getAttribute('aria-label'), el.getAttribute('title'), el.id, String(el.className && el.className.baseVal === undefined ? el.className : '')]
+      .filter(Boolean)
+      .join(' ');
   const isVolumeControl = (el) => {
     if (isSlider(el) && !isSeekSlider(el)) return true;
     const up = (n) => n.parentElement || (n.parentNode && n.parentNode.host) || null;
     for (let n = el, i = 0; n && n.nodeType === 1 && i < 4; n = up(n), i++) {
-      const desc = describe(n);
-      if (/audio-?track|language|dub/i.test(desc)) return false;
-      if (/volume|mute|sound|audio-?level/i.test(desc)) return true;
+      if (/volume|mute|sound|audio-?level/i.test(describe(n))) return true;
     }
     return false;
   };
 
-  const isSelectedOption = (el) => {
-    if (
-      el.getAttribute('aria-checked') === 'true' ||
-      el.getAttribute('aria-selected') === 'true' ||
-      el.getAttribute('aria-pressed') === 'true'
-    ) {
-      return true;
-    }
-    if (el.matches && el.matches('input:checked')) return true;
-    if (el.querySelector && el.querySelector('input:checked')) return true;
-    const cls = String(el.className && el.className.baseVal === undefined ? el.className : '');
-    if (/\b(active|selected|checked|current|jw-active-option|art-current)\b/i.test(cls)) return true;
-    return false;
-  };
-
-  const pickActiveOption = (items) => {
-    for (const el of items) {
-      if (isSelectedOption(el)) return el;
-    }
-    return null;
-  };
-
-  const filterMenuItems = (fresh) => {
-    const menuRoleSel =
-      '[role=menuitem],[role=menuitemradio],[role=menuitemcheckbox],[role=option],[role=radio],[role=checkbox],[role=switch],.jw-settings-content-item,.jw-settings-submenu-button,.art-setting-item,.art-selector-item,.vjs-menu-item';
-    const menuContainerSel =
-      '[role=menu],[role=listbox],[class*="menu" i],[class*="setting" i],[class*="popup" i],[class*="panel" i],[class*="selector" i],[class*="popover" i]';
-    const preferred = fresh.filter(
-      (el) => (el.matches && el.matches(menuRoleSel)) || Boolean(el.closest && el.closest(menuContainerSel))
-    );
-    return preferred.length > 0 ? preferred : fresh;
-  };
-
-  const restoreTriggerFocus = (trigger, triggerSig, triggerRect) => {
-    wake();
-    const list = candidates();
-    if (trigger && trigger.isConnected && isShown(trigger)) {
-      highlight(trigger);
-      return;
-    }
-    const matched = findBestBySig(triggerSig, triggerRect, list);
-    if (matched) {
-      highlight(matched);
-      return;
-    }
-    if (list.length > 0) {
-      const next = findNext(centreRect(), 'down', list) || list[0];
-      highlight(next);
-      return;
-    }
-    clearHighlight();
-  };
-
-  const closeActiveMenu = () => {
-    syncMenuStack();
-    if (!menuStack.length) {
-      reportUiState();
-      return false;
-    }
-    const frame = menuStack.pop();
-    const { trigger, sig: triggerSig, rect: triggerRect, items } = frame;
-
-    const backBtn = items.find(
-      (el) =>
-        el.isConnected &&
-        isShown(el) &&
-        /\b(back|close|return)\b|jw-settings-close|art-setting-header/i.test(
-          describe(el) + ' ' + (el.textContent || '')
-        )
-    );
-
-    if (backBtn) {
-      press(backBtn);
-    } else if (trigger && trigger.isConnected && isShown(trigger) && menuStack.length === 0) {
-      press(trigger);
-    } else {
-      const target = (current && current.isConnected ? current : null) || document.activeElement || document.body;
-      if (target) {
-        try {
-          target.dispatchEvent(
-            new KeyboardEvent('keydown', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true, cancelable: true })
-          );
-          target.dispatchEvent(
-            new KeyboardEvent('keyup', { key: 'Escape', code: 'Escape', keyCode: 27, bubbles: true, cancelable: true })
-          );
-        } catch (e) {}
-      }
-      if (trigger && trigger.isConnected && isShown(trigger)) {
-        setTimeout(() => {
-          const stillOpen = items.some((el) => el.isConnected && isShown(el));
-          if (stillOpen && trigger.isConnected && isShown(trigger)) {
-            press(trigger);
-          }
-        }, 90);
-      }
-    }
-
-    setTimeout(() => {
-      syncMenuStack();
-      if (menuStack.length > 0) {
-        const parentItems = menuStack[menuStack.length - 1].items;
-        const parentMatch =
-          (trigger && trigger.isConnected && isShown(trigger) && parentItems.includes(trigger) && trigger) ||
-          findBestBySig(triggerSig, triggerRect, parentItems) ||
-          pickActiveOption(parentItems) ||
-          parentItems[0];
-        if (parentMatch) {
-          highlight(parentMatch);
-          reportUiState();
-          return;
-        }
-      }
-      restoreTriggerFocus(trigger, triggerSig, triggerRect);
-      reportUiState();
-    }, 220);
-
-    reportUiState();
-    return true;
-  };
-
-  // Follow popup/submenu openings and restorations after pressing a control with OK
-  const followPopup = (pressed, pressedSig, pressedRect, before, prevDepth) => {
-    const check = (attempt) => {
+  // After pressing a control: if it opened a menu (CC, quality, settings), highlight the active
+  // option inside it; if the menu closed (option picked), go back to the button that opened it
+  const followPopup = (pressed, before) => {
+    const pr = pressed.isConnected && isShown(pressed) ? rectOf(pressed) : centreRect();
+    const check = () => {
+      if (current !== pressed && current !== null) return true; // the user moved on
       const after = candidates();
       const fresh = after.filter((el) => !before.has(el));
       if (fresh.length) {
-        const scopedFresh = filterMenuItems(fresh);
-        menuStack.push({
-          trigger: pressed,
-          sig: pressedSig,
-          rect: pressedRect,
-          items: scopedFresh,
-        });
-        const activeOpt = pickActiveOption(scopedFresh);
-        highlight(activeOpt || scopedFresh[0]);
-        reportUiState();
-        return;
-      }
-
-      // Did pressing an item close a menu that was previously open?
-      syncMenuStack();
-      if (prevDepth > 0 && menuStack.length < prevDepth) {
-        if (menuStack.length > 0) {
-          const parentItems = menuStack[menuStack.length - 1].items;
-          const backToTrigger =
-            prevTopTrigger &&
-            prevTopTrigger.trigger &&
-            prevTopTrigger.trigger.isConnected &&
-            isShown(prevTopTrigger.trigger) &&
-            parentItems.includes(prevTopTrigger.trigger)
-              ? prevTopTrigger.trigger
-              : prevTopTrigger
-                ? findBestBySig(prevTopTrigger.sig, prevTopTrigger.rect, parentItems)
-                : null;
-          const next = backToTrigger || pickActiveOption(parentItems) || parentItems[0];
-          if (next) highlight(next);
-        } else {
-          // Restore focus back to the trigger control that opened the top-level menu
-          const rootTrigger = lastRootTrigger;
-          if (rootTrigger) {
-            restoreTriggerFocus(rootTrigger.trigger, rootTrigger.sig, rootTrigger.rect);
-          } else {
-            restoreTriggerFocus(pressed, pressedSig, pressedRect);
+        // Several new controls grouped together = a menu. A single one is usually a swapped
+        // button (play -> pause) or a volume slider: just highlight it
+        let l = Infinity, r = -Infinity;
+        for (const el of fresh) {
+          const b = rectOf(el);
+          l = Math.min(l, b.left);
+          r = Math.max(r, b.right);
+        }
+        const isMenu = fresh.length >= 2 && r - l < innerWidth * 0.6;
+        let best = isMenu ? fresh.find(isActiveOption) : null;
+        if (!best) {
+          let bestD = Infinity;
+          for (const el of fresh) {
+            const b = rectOf(el);
+            const d = Math.hypot(b.left + b.width / 2 - (pr.left + pr.width / 2), b.top + b.height / 2 - (pr.top + pr.height / 2));
+            if (d < bestD) {
+              bestD = d;
+              best = el;
+            }
           }
         }
-        reportUiState();
-        return;
+        if (isMenu) menuStack.push({ trigger: pressed, before });
+        if (!isMenu && pressed.isConnected && isShown(pressed)) return true; // e.g. a tooltip
+        highlight(best);
+        return true;
       }
-
-      if (attempt === 0) {
-        setTimeout(() => check(1), 240);
-        return;
+      if (!pressed.isConnected || !isShown(pressed)) {
+        // The pressed control is gone (an option in a menu that has now closed)
+        const trigger = pruneMenus(after);
+        if (trigger && trigger.isConnected && isShown(trigger)) highlight(trigger);
+        else {
+          const next = menuStack.length
+            ? menuScope(menuStack[menuStack.length - 1], after)[0]
+            : findNext(centreRect(), 'down', after);
+          if (next) highlight(next);
+          else clearHighlight();
+        }
+        return true;
       }
-
-      if (current && (!current.isConnected || !isShown(current))) {
-        restoreTriggerFocus(pressed, pressedSig, pressedRect);
-      }
-      reportUiState();
+      return false;
     };
+    watchFor(check, 700);
+  };
 
-    const lastRootTrigger = menuStack.length > 0 ? { ...menuStack[0] } : null;
-    const prevTopTrigger = menuStack.length > 0 ? { ...menuStack[menuStack.length - 1] } : null;
-    setTimeout(() => check(0), 260);
+  // Back while a player menu is open: close it (Escape, else press its button again) and put the
+  // highlight back on the button that opened it. Back with just a highlight: clear it.
+  const sendEscape = (target) => {
+    for (const type of ['keydown', 'keyup']) {
+      try {
+        target.dispatchEvent(
+          new KeyboardEvent(type, { key: 'Escape', code: 'Escape', keyCode: 27, which: 27, bubbles: true, cancelable: true, composed: true })
+        );
+      } catch (e) {}
+    }
+  };
+  const goBack = () => {
+    if (!menuStack.length) {
+      clearHighlight();
+      return;
+    }
+    const frame = menuStack.pop();
+    const stillOpen = () => menuScope(frame, candidates()).length > 0;
+    const land = () => {
+      const list = candidates();
+      const closedTrigger = pruneMenus(list);
+      const target = [frame.trigger, closedTrigger].find((el) => el && el.isConnected && isShown(el));
+      if (target) highlight(target);
+      else if (menuStack.length) {
+        const next = menuScope(menuStack[menuStack.length - 1], list)[0];
+        if (next) highlight(next);
+        else clearHighlight();
+      } else clearHighlight();
+    };
+    sendEscape(current && current.isConnected ? current : document);
+    sendEscape(document);
+    watchFor(
+      () => {
+        if (stillOpen()) return false;
+        land();
+        return true;
+      },
+      260,
+      () => {
+        // Escape did not close it: press the button that opened it again (toggles most menus)
+        if (frame.trigger.isConnected && isShown(frame.trigger)) press(frame.trigger);
+        watchFor(
+          () => {
+            if (stillOpen()) return false;
+            land();
+            return true;
+          },
+          400,
+          land
+        );
+      }
+    );
+    reportUi();
   };
 
   // Small "Volume 60%" label on the video after a change
@@ -687,16 +554,16 @@
     }, 1500);
   };
 
+  // Players with their own volume slider: move it too, so it matches the real volume
   const syncVolumeSliderInputs = (level) => {
     for (const el of candidates()) {
       if (el.tagName === 'INPUT' && el.type === 'range' && isVolumeControl(el)) {
         const min = parseFloat(el.min || '0') || 0;
         const max = parseFloat(el.max || '1') || 1;
-        const scaled = min + (max - min) * level;
         try {
           const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set;
-          if (setter) setter.call(el, String(scaled));
-          else el.value = String(scaled);
+          if (setter) setter.call(el, String(min + (max - min) * level));
+          else el.value = String(min + (max - min) * level);
           el.dispatchEvent(new Event('input', { bubbles: true }));
           el.dispatchEvent(new Event('change', { bubbles: true }));
         } catch (e) {}
@@ -704,22 +571,24 @@
     }
   };
 
-  const stepVideoVolume = (v, sign) => {
-    if (!v) return false;
-    const base = v.muted && sign > 0 ? 0 : Number.isFinite(v.volume) ? v.volume : 1;
-    const next = Math.max(0, Math.min(1, Math.round((base + 0.1 * sign) * 10) / 10));
-    v.muted = next === 0;
-    v.volume = next;
+  const setVideoVolume = (v, level) => {
+    v.volume = level;
+    v.muted = level === 0;
     syncVolumeSliderInputs(v.muted ? 0 : v.volume);
     showVolume(v);
     report();
-    return true;
+  };
+
+  const stepVideoVolume = (v, sign) => {
+    if (!v) return;
+    const base = v.muted && sign > 0 ? 0 : Number.isFinite(v.volume) ? v.volume : 1;
+    setVideoVolume(v, Math.max(0, Math.min(1, Math.round((base + 0.1 * sign) * 10) / 10)));
   };
 
   // ---------- commands from the Marquee page ----------
+  // 'seek-to' (Resume / Restart) waits until the video can seek, for up to 20s
   let pendingSeekTo = null;
   let pendingSeekToAt = 0;
-
   const applyPendingSeekTo = (v) => {
     if (pendingSeekTo === null) return false;
     if (Date.now() - pendingSeekToAt > 20000) {
@@ -727,8 +596,7 @@
       return false;
     }
     if (!v || !hasMedia(v) || !Number.isFinite(v.duration) || v.duration <= 0) return false;
-    const max = Math.max(0, v.duration - 1);
-    const target = Math.max(0, Math.min(max, pendingSeekTo));
+    const target = Math.max(0, Math.min(Math.max(0, v.duration - 1), pendingSeekTo));
     if (Math.abs((v.currentTime || 0) - target) <= 2.5) {
       pendingSeekTo = null;
       return true;
@@ -740,24 +608,22 @@
   };
 
   const runCommand = (cmd) => {
-    if (cmd.action === 'close-menu') {
-      if (closeActiveMenu()) return;
-      postToChild(cmd);
+    // Back: close the open player menu, else clear the highlight
+    if (cmd.action === 'back' || cmd.action === 'close-menu') {
+      if (menuStack.length || (cmd.action === 'back' && current)) goBack();
+      else if (!bigVideo()) postToChild(cmd);
       return;
     }
-
     if (cmd.action === 'seek-to') {
       if (typeof cmd.value === 'number' && Number.isFinite(cmd.value)) {
         pendingSeekTo = Math.max(0, cmd.value);
         pendingSeekToAt = Date.now();
-        const targetVideo = bigVideo();
-        applyPendingSeekTo(targetVideo);
+        applyPendingSeekTo(bigVideo());
         postToChild(cmd);
         report();
       }
       return;
     }
-
     const v = bigVideo();
     if (!v || !hasMedia(v)) {
       if (postToChild(cmd)) return;
@@ -785,11 +651,7 @@
         break;
       case 'volume':
         if (typeof cmd.value === 'number' && Number.isFinite(cmd.value)) {
-          const level = Math.max(0, Math.min(1, cmd.value));
-          v.volume = level;
-          v.muted = level === 0;
-          syncVolumeSliderInputs(v.muted ? 0 : v.volume);
-          showVolume(v);
+          setVideoVolume(v, Math.max(0, Math.min(1, cmd.value)));
         }
         break;
       default:
@@ -804,12 +666,11 @@
       return 'playpause';
     if (k === 'MediaRewind' || c === 89) return 'rew';
     if (k === 'MediaFastForward' || c === 90) return 'ff';
-    if (k === 'Enter' || k === 'NumpadEnter' || k === 'Select' || k === 'DPAD_CENTER' || c === 13 || c === 23 || c === 66)
-      return 'ok';
-    if (k === 'ArrowLeft' || k === 'Left' || k === 'DPAD_LEFT' || c === 37 || c === 21) return 'left';
-    if (k === 'ArrowRight' || k === 'Right' || k === 'DPAD_RIGHT' || c === 39 || c === 22) return 'right';
-    if (k === 'ArrowUp' || k === 'Up' || k === 'DPAD_UP' || c === 38 || c === 19) return 'up';
-    if (k === 'ArrowDown' || k === 'Down' || k === 'DPAD_DOWN' || c === 40 || c === 20) return 'down';
+    if (k === 'Enter' || k === 'NumpadEnter' || k === 'Select' || c === 13 || c === 23 || c === 66) return 'ok';
+    if (k === 'ArrowLeft' || k === 'Left' || c === 37 || c === 21) return 'left';
+    if (k === 'ArrowRight' || k === 'Right' || c === 39 || c === 22) return 'right';
+    if (k === 'ArrowUp' || k === 'Up' || c === 38 || c === 19) return 'up';
+    if (k === 'ArrowDown' || k === 'Down' || c === 40 || c === 20) return 'down';
     return null;
   };
 
@@ -819,20 +680,6 @@
     lastRepeatAt = now;
     seek(v, (repeat ? 30 : 10) * sign);
     report();
-  };
-
-  const rebindIfControlsFaded = () => {
-    if (!controlsActive) return null;
-    wake();
-    const list = activeScopeList();
-    if (list.length > 0) {
-      const matched = findBestBySig(lastControlSig, lastControlRect, list);
-      if (matched) {
-        highlight(matched);
-        return matched;
-      }
-    }
-    return null;
   };
 
   // Returns true when the key was used
@@ -851,70 +698,48 @@
     }
 
     // ---- controls mode ----
-    if (controlsActive && (!current || !current.isConnected || !isShown(current))) {
-      wake();
-      const rebound = rebindIfControlsFaded();
-      if (!rebound) {
-        // Controls are momentarily fading in or re-rendering; hold Controls Mode briefly instead
-        // of unexpectedly seeking or dropping focus back to Video Mode.
-        clearTimeout(rebindTimer);
-        rebindTimer = setTimeout(() => {
-          const retry = rebindIfControlsFaded();
-          if (!retry && menuStack.length === 0 && !candidates().length) {
-            clearHighlight();
-          }
-        }, 220);
+    if (current && (!current.isConnected || !isShown(current))) {
+      const list = candidates();
+      const trigger = pruneMenus(list);
+      if (trigger && trigger.isConnected && isShown(trigger)) {
+        highlight(trigger);
         return true;
       }
+      clearHighlight();
     }
-
-    if (controlsActive && current) {
+    if (current) {
       touchIdle();
       wake();
       if (name === 'ok') {
         if (repeat) return true;
-        syncMenuStack();
-        const prevDepth = menuStack.length;
         const pressed = current;
-        const pressedSig = sigOf(pressed);
-        const pressedRect = rectOf(pressed);
         const before = new Set(candidates());
         press(pressed);
-        followPopup(pressed, pressedSig, pressedRect, before, prevDepth);
+        followPopup(pressed, before);
         return true;
       }
-
-      const scope = activeScopeList();
-      const inMenu = menuStack.length > 0;
-
-      if (!inMenu && isVolumeControl(current) && (name === 'up' || name === 'down')) {
+      // Volume control highlighted: Up / Down change the volume (Left / Right keep moving)
+      if ((name === 'up' || name === 'down') && isVolumeControl(current)) {
         stepVideoVolume(v, name === 'up' ? 1 : -1);
         return true;
       }
-
       // Seek bar highlighted: Left / Right skip
-      if (!inMenu && (name === 'left' || name === 'right') && isSlider(current) && isSeekSlider(current)) {
+      if ((name === 'left' || name === 'right') && isSlider(current) && isSeekSlider(current)) {
         if (v && hasMedia(v)) seekKey(v, name === 'left' ? -1 : 1, repeat);
         return true;
       }
-
-      const next = findNext(rectOf(current), name, scope);
-      if (next) {
-        highlight(next);
+      const list = candidates();
+      pruneMenus(list);
+      if (menuStack.length) {
+        // Inside a player menu: move between its options only (Back closes it)
+        const next = findNext(rectOf(current), name, menuScope(menuStack[menuStack.length - 1], list));
+        if (next) highlight(next);
         return true;
       }
-
-      // Inside an open settings submenu: Left with no left-column sibling pops nested submenu
-      if (inMenu && name === 'left' && menuStack.length > 1) {
-        closeActiveMenu();
-        return true;
-      }
-
-      // Unselection: Up past the top control bar exits Controls Mode cleanly back to Video Mode;
-      // Left/Right/Down clamp on the edge so users never accidentally seek or toggle playback.
-      if (!inMenu && name === 'up') {
-        clearHighlight();
-      }
+      const next = findNext(rectOf(current), name, list);
+      if (next) highlight(next);
+      else if (name === 'up') clearHighlight(); // Up past the top row: back to video mode
+      // other edges: stay put, so a press never seeks or pauses by accident
       return true;
     }
 
@@ -929,16 +754,16 @@
       if (v && hasMedia(v)) seekKey(v, name === 'left' ? -1 : 1, repeat);
       return true;
     }
-    // up / down: show the controls, then highlight the nearest control
-    controlsActive = true;
+    // up / down: show the controls, then highlight the nearest one in that direction
+    // (right away if they are already showing, else as soon as they fade in)
     wake();
-    reportUiState();
-    setTimeout(() => {
-      const list = candidates();
-      const next = findNext(centreRect(), name, list) || list[0];
+    const tryHighlight = () => {
+      if (current) return true;
+      const next = findNext(centreRect(), name, candidates());
       if (next) highlight(next);
-      else clearHighlight();
-    }, 260);
+      return Boolean(next);
+    };
+    if (!tryHighlight()) watchFor(tryHighlight, 700);
     return true;
   };
 
@@ -970,10 +795,9 @@
           postToChild({ __mq: 'key', name, repeat: e.repeat });
           return;
         }
-        // Still initializing inside a player iframe: allow OK/PlayPause to hit centre Play button
-        // or navigate visible wrapper/overlay controls without letting arrows escape the iframe.
-        const prePlayControls = candidates();
-        if (name !== 'ok' && name !== 'playpause' && prePlayControls.length === 0) {
+        // Player still starting: OK presses its big Play button; arrows move between any
+        // visible overlay controls, and never leave the player
+        if (name !== 'ok' && name !== 'playpause' && !current && candidates().length === 0) {
           e.preventDefault();
           e.stopImmediatePropagation();
           usedKeys.add(e.keyCode || e.key);
@@ -1008,9 +832,7 @@
   const report = () => {
     const v = bigVideo();
     if (!v || !hasMedia(v)) return;
-    if (pendingSeekTo !== null) {
-      applyPendingSeekTo(v);
-    }
+    if (pendingSeekTo !== null) applyPendingSeekTo(v);
     const state = {
       __mq: 'state',
       paused: v.paused || v.ended,
@@ -1027,16 +849,7 @@
     } catch (e) {}
   };
   for (const t of ['play', 'pause', 'ended', 'volumechange', 'loadedmetadata', 'canplay', 'playing', 'seeked']) {
-    document.addEventListener(
-      t,
-      () => {
-        if (pendingSeekTo !== null && (t === 'loadedmetadata' || t === 'canplay' || t === 'playing')) {
-          applyPendingSeekTo(bigVideo());
-        }
-        report();
-      },
-      true
-    );
+    document.addEventListener(t, report, true);
   }
   setInterval(report, 1000);
 })();

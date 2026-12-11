@@ -97,6 +97,11 @@ class MainActivity : AppCompatActivity() {
     @Volatile
     private var isMouseModeEnabled = false
 
+    // The page's full-screen TV player is open: it handles Back (player menu -> highlight ->
+    // side menu) and the Menu key (side menu) itself
+    @Volatile
+    private var isWatchModeActive = false
+
     private val audioManager: AudioManager? by lazy {
         getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     }
@@ -145,6 +150,20 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun setIframeMenuOpen(open: Boolean) {
             isIframeMenuOpen = open
+        }
+
+        @JavascriptInterface
+        fun setWatchMode(active: Boolean) {
+            isWatchModeActive = active
+        }
+
+        @JavascriptInterface
+        fun openAppMenu() {
+            mainHandler.post {
+                if (!isFinishing && !isDestroyed) {
+                    showQuickMenu()
+                }
+            }
         }
 
         @JavascriptInterface
@@ -464,6 +483,7 @@ class MainActivity : AppCompatActivity() {
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
                 isIframeFocusedByRemote = false
+                isWatchModeActive = false
                 isIframeMenuOpen = false
                 errorOverlay.visibility = View.GONE
                 injectTvFlagIfNeeded(view)
@@ -979,6 +999,13 @@ class MainActivity : AppCompatActivity() {
                             null
                         )
                     }
+                    isWatchModeActive && !isNativeOverlayVisible() -> {
+                        // The TV player decides: close player menu / clear highlight / side menu
+                        webView.evaluateJavascript(
+                            "window.dispatchEvent(new CustomEvent('marquee:exit-player-focus'));",
+                            null
+                        )
+                    }
                     isIframeFocusedByRemote -> {
                         isIframeFocusedByRemote = false
                         isIframeMenuOpen = false
@@ -1127,7 +1154,16 @@ class MainActivity : AppCompatActivity() {
             }
 
             if (event.keyCode == KeyEvent.KEYCODE_MENU) {
-                showQuickMenu()
+                if (isWatchModeActive && !isNativeOverlayVisible() && customView == null) {
+                    if (event.repeatCount == 0) {
+                        webView.evaluateJavascript(
+                            "window.dispatchEvent(new CustomEvent('marquee:menu-key'));",
+                            null
+                        )
+                    }
+                } else {
+                    showQuickMenu()
+                }
                 return true
             }
         }

@@ -204,6 +204,8 @@ export function VideoPlayer({
   const overlayPrimaryRef = useRef<HTMLButtonElement>(null);
   const hasAutoFocusedPlayerRef = useRef<string | null>(null);
   const iframeMenuOpenRef = useRef(false);
+  // A player control is highlighted inside the iframe (Back clears it before opening the side menu)
+  const iframeControlsActiveRef = useRef(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [playerFrameActive, setPlayerFrameActive] = useState(false);
   const { mode: remoteControlMode, toggleMode: toggleRemoteControlMode } = useRemoteControlMode();
@@ -494,6 +496,7 @@ export function VideoPlayer({
       const msg = event.data as Record<string, unknown> | null;
       if (!msg || typeof msg !== 'object' || msg.__mq !== 'ui-state') return;
       const menuOpen = Boolean(msg.menuOpen);
+      iframeControlsActiveRef.current = Boolean(msg.controlsActive);
       iframeMenuOpenRef.current = menuOpen;
       window.MarqueeNative?.setIframeMenuOpen?.(menuOpen);
     };
@@ -504,6 +507,24 @@ export function VideoPlayer({
       window.MarqueeNative?.setIframeMenuOpen?.(false);
     };
   }, [selectedProvider.id, playerUrl, playerReloadKey]);
+
+  // Fire TV app: while the TV player is playing, it hands Back and the Menu key to this page
+  useEffect(() => {
+    if (!tvWatchMode || playbackGate !== 'active') return;
+    window.MarqueeNative?.setWatchMode?.(true);
+    return () => window.MarqueeNative?.setWatchMode?.(false);
+  }, [tvWatchMode, playbackGate]);
+
+  /** Back inside the video: close the player's menu, else clear the highlight. False if neither. */
+  const stepBackInsidePlayer = useCallback(() => {
+    const menuOpen = iframeMenuOpenRef.current;
+    if (!menuOpen && !iframeControlsActiveRef.current) return false;
+    sendBridgeCommand('back');
+    // Assume it worked; the bridge reports the real state right after
+    if (menuOpen) iframeMenuOpenRef.current = false;
+    else iframeControlsActiveRef.current = false;
+    return true;
+  }, [sendBridgeCommand]);
 
   const [bridgeState, setBridgeState] = useState<{
     paused: boolean;
@@ -529,7 +550,7 @@ export function VideoPlayer({
         return;
       }
       if (tvWatchMode) {
-        // Menu open: it handles submenu Back itself; on its top level Back leaves the player
+        // Side menu open: it handles Back itself
         if (tvMenuOpen || e.defaultPrevented) return;
         if (
           playerFrameActive ||
@@ -537,7 +558,8 @@ export function VideoPlayer({
           (!playbackError && Boolean(playerUrl))
         ) {
           e.preventDefault();
-          openTvMenu();
+          if (stepBackInsidePlayer()) enterPlayerFrameControl();
+          else openTvMenu();
         }
         return;
       }
@@ -549,8 +571,10 @@ export function VideoPlayer({
     const handleNativeExit = () => {
       if (playbackGate !== 'active') return;
       if (tvWatchMode) {
-        // Native Back pressed while the remote was in the video
-        if (!tvMenuOpen) openTvMenu();
+        // Native Back while playing: player menu -> highlighted control -> side menu
+        if (tvMenuOpen) return; // the side menu handles it
+        if (stepBackInsidePlayer()) enterPlayerFrameControl();
+        else openTvMenu();
         return;
       }
       if (playerFrameActive || document.activeElement === iframeRef.current) {
@@ -598,12 +622,24 @@ export function VideoPlayer({
         }
       }
     };
+    // Remote Menu key (Fire TV app, while playing): open / close the side menu
+    const handleMenuKey = () => {
+      if (!tvWatchMode || playbackGate !== 'active') return;
+      if (tvMenuOpen) {
+        setTvMenuOpen(false);
+        window.requestAnimationFrame(() => enterPlayerFrameControl());
+      } else {
+        openTvMenu();
+      }
+    };
+    window.addEventListener('marquee:menu-key', handleMenuKey);
     window.addEventListener('marquee:close-player-menu', handleClosePlayerMenu);
     window.addEventListener('marquee:sync-player-focus', handleSyncPlayerFocus);
     window.addEventListener('marquee:before-back', handleBeforeBack);
     window.addEventListener('marquee:exit-player-focus', handleNativeExit);
     window.addEventListener('marquee:media-action', handleMediaAction);
     return () => {
+      window.removeEventListener('marquee:menu-key', handleMenuKey);
       window.removeEventListener('marquee:close-player-menu', handleClosePlayerMenu);
       window.removeEventListener('marquee:sync-player-focus', handleSyncPlayerFocus);
       window.removeEventListener('marquee:before-back', handleBeforeBack);
@@ -615,6 +651,7 @@ export function VideoPlayer({
     tvWatchMode,
     tvMenuOpen,
     openTvMenu,
+    stepBackInsidePlayer,
     playerFrameActive,
     playerUrl,
     playbackError,
@@ -1401,6 +1438,18 @@ export function VideoPlayer({
       e.preventDefault();
       e.stopImmediatePropagation();
       enterPlayerFrameControl();
+      // Don't lose this press: hand it to the player bridge as well
+      const name =
+        k === 19 || k === 38 || e.key === 'ArrowUp'
+          ? 'up'
+          : k === 20 || k === 40 || e.key === 'ArrowDown'
+            ? 'down'
+            : k === 21 || k === 37 || e.key === 'ArrowLeft'
+              ? 'left'
+              : k === 22 || k === 39 || e.key === 'ArrowRight'
+                ? 'right'
+                : 'ok';
+      if (!e.repeat) iframeRef.current?.contentWindow?.postMessage({ __mq: 'key', name, repeat: false }, '*');
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
@@ -1894,6 +1943,13 @@ export function VideoPlayer({
             }}
             onLoad={() => {
               setIframeLoaded(true);
+              if (tvWatchMode && playbackGate === 'active') {
+                // New source / episode / reload: put the remote straight into the video
+                const active = document.activeElement;
+                const menuHasFocus = Boolean(active && active.closest?.('[data-tv-watch-menu]'));
+                if (!tvMenuOpen && !menuHasFocus && remoteControlMode === 'button') enterPlayerFrameControl();
+                return;
+              }
               tryInitialPlayerFocus();
             }}
             onError={() =>
@@ -2015,28 +2071,43 @@ export function VideoPlayer({
           sendBridgeCommand('volume', next);
         }
       };
+      const stepLevel = (delta: number) => {
+        const base = muted ? 0 : level;
+        setLevel(Math.max(0, Math.min(1, Math.round((base + delta) * 10) / 10)));
+      };
+      // The menu stays open, so you can press OK several times and hear the change
       menuItems.push({
         id: 'volume',
         label: 'Volume',
         detail: muted ? 'Muted' : `${pct}%`,
         children: [
           {
+            id: 'vol-up',
+            label: 'Volume +',
+            detail: muted ? 'Muted' : `${pct}%`,
+            disabled: !muted && pct >= 100,
+            onSelect: () => stepLevel(0.1),
+          },
+          {
+            id: 'vol-down',
+            label: 'Volume −',
+            detail: muted ? 'Muted' : `${pct}%`,
+            disabled: muted || pct <= 0,
+            onSelect: () => stepLevel(-0.1),
+          },
+          {
             id: 'vol-mute',
             label: muted ? 'Unmute' : 'Mute',
-            onSelect: (menu) => {
+            onSelect: () => {
               if (isVidrift) handleVidriftToggleMute();
               else handleBridgeToggleMute();
-              menu.close(true);
             },
           },
-          ...[100, 75, 50, 25, 10].map((value) => ({
+          ...[100, 75, 50, 25].map((value) => ({
             id: `vol-${value}`,
             label: `${value}%`,
             checked: !muted && Math.abs(pct - value) < 5,
-            onSelect: (menu: TvMenuApi) => {
-              setLevel(value / 100);
-              menu.close(true);
-            },
+            onSelect: () => setLevel(value / 100),
           })),
         ],
       });
@@ -2144,6 +2215,19 @@ export function VideoPlayer({
           toggleRemoteControlMode();
         },
       },
+      ...(window.MarqueeNative?.openAppMenu
+        ? [
+            {
+              id: 'app-menu',
+              label: 'App Menu',
+              detail: 'Updates, reload',
+              onSelect: (menu: TvMenuApi) => {
+                menu.close(false);
+                window.MarqueeNative?.openAppMenu?.();
+              },
+            },
+          ]
+        : []),
       {
         id: 'details',
         label: 'Details',

@@ -82,8 +82,8 @@ function isOk(e: KeyboardEvent): boolean {
 
 /**
  * Fire TV player side menu. The video keeps playing on the left; the remote drives a single
- * list: Up/Down move, OK or Right opens/selects, Left or Back goes up a level.
- * Back on the top level leaves the player (handled natively as normal Back).
+ * list: Up/Down move (wrapping around), OK or Right opens/selects, Left or Back goes up a level.
+ * Back on the top level closes the menu and returns to the video; "Exit Player" leaves.
  */
 export function TvWatchMenu({ title, subtitle, items, inputMode, onClose }: TvWatchMenuProps) {
   const [path, setPath] = useState<string[]>([]);
@@ -148,22 +148,23 @@ export function TvWatchMenu({ title, subtitle, items, inputMode, onClose }: TvWa
     btn?.scrollIntoView({ block: 'nearest' });
   }, [safeIndex, list, depth]);
 
-  // Native Back intercept: on a submenu, Back goes up a level instead of leaving the player.
-  // (The Fire TV app routes Back to the page while it believes the player has focus.)
+  // Native Back intercept: the Fire TV app routes Back to the page while the menu is open
+  // (older app versions only while they believe the player has focus)
   useEffect(() => {
-    window.MarqueeNative?.setIframeFocused?.(depth > 0);
+    window.MarqueeNative?.setIframeFocused?.(true);
     return () => window.MarqueeNative?.setIframeFocused?.(false);
   }, [depth]);
 
   useEffect(() => {
     const onNativeBack = () => {
+      window.MarqueeNative?.setIframeFocused?.(true);
       if (depth > 0) api.back();
+      else onClose(true);
     };
     const onBeforeBack = (e: Event) => {
-      if (depth > 0) {
-        e.preventDefault();
-        api.back();
-      }
+      e.preventDefault();
+      if (depth > 0) api.back();
+      else onClose(true);
     };
     window.addEventListener('marquee:exit-player-focus', onNativeBack);
     window.addEventListener('marquee:before-back', onBeforeBack);
@@ -171,7 +172,7 @@ export function TvWatchMenu({ title, subtitle, items, inputMode, onClose }: TvWa
       window.removeEventListener('marquee:exit-player-focus', onNativeBack);
       window.removeEventListener('marquee:before-back', onBeforeBack);
     };
-  }, [api, depth]);
+  }, [api, depth, onClose]);
 
   const restartIdle = useCallback(() => {
     if (idleTimerRef.current !== null) window.clearTimeout(idleTimerRef.current);
@@ -196,10 +197,11 @@ export function TvWatchMenu({ title, subtitle, items, inputMode, onClose }: TvWa
       e.stopImmediatePropagation();
       restartIdle();
 
+      const count = list.length;
       if (dir === 'up') {
-        setIndex((i) => Math.max(0, Math.min(i, list.length - 1) - 1));
+        if (count) setIndex((i) => (Math.min(i, count - 1) - 1 + count) % count);
       } else if (dir === 'down') {
-        setIndex((i) => Math.min(list.length - 1, i + 1));
+        if (count) setIndex((i) => (Math.min(i, count - 1) + 1) % count);
       } else if (dir === 'left') {
         if (depth > 0) api.back();
         else onClose(true);
@@ -219,6 +221,7 @@ export function TvWatchMenu({ title, subtitle, items, inputMode, onClose }: TvWa
 
   return (
     <div
+      data-tv-watch-menu="true"
       className="absolute inset-y-0 right-0 z-40 w-[40%] min-w-[340px] max-w-[460px] bg-[#0D0D12] border-l border-white/10 flex flex-col"
       onPointerMove={restartIdle}
       onPointerDown={restartIdle}
@@ -293,7 +296,7 @@ export function TvWatchMenu({ title, subtitle, items, inputMode, onClose }: TvWa
         {inputMode === 'button'
           ? depth > 0
             ? 'OK select · Left or Back: previous'
-            : 'OK select · Left: back to video · Back: leave player'
+            : 'OK select · Left or Back: back to video'
           : 'Click an option'}
       </p>
     </div>
