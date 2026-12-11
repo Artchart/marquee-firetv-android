@@ -1948,7 +1948,7 @@ export function VideoPlayer({
             // TV small screen: the D-pad moves past the video (it would keep every Up / Down press,
             // so the sources above could never be reached). The bar's "Player" button enters it.
             data-tv-focusable={isTvDevice && !tvWatchMode ? 'false' : 'true'}
-            data-tv-autofocus="true"
+            data-tv-autofocus={isTvDevice && !tvWatchMode ? undefined : 'true'}
             src={playerUrl ?? undefined}
             title={
               title
@@ -2328,8 +2328,238 @@ export function VideoPlayer({
     );
   }
 
+  const sourceVariants = (
+    !playbackError &&
+        urlResolution.ok &&
+        (selectedProvider.id === 'vidrift' ||
+          Boolean(selectedProvider.serverOptions && selectedProvider.serverOptions.length > 1)) && (
+          <PlayerSourceVariants
+            providerName={selectedProvider.name}
+            discovering={selectedProvider.id === 'vidrift' ? vidriftDiscovering : false}
+            audios={vidriftAudios}
+            activeAudioValue={vidriftActiveAudio}
+            sources={vidriftSources}
+            activeSourceValue={vidriftActiveSource}
+            servers={vidriftServers}
+            activeServerValue={vidriftActiveServer}
+            providerServerOptions={selectedProvider.serverOptions}
+            activeProviderServer={activeProviderServer}
+            providerServerNote={selectedProvider.serverNote}
+            remoteControls={vidriftRemoteControls}
+            notice={vidriftNotice}
+            onSelectAudio={handleSelectVidriftAudio}
+            onSelectSource={handleSelectVidriftSource}
+            onSelectServer={handleSelectVidriftServer}
+            onSelectProviderServer={handleSelectProviderServer}
+            onRemotePlayPause={handleVidriftPlayPause}
+            onRemoteSeek={handleVidriftSeek}
+            onRemoteToggleMute={handleVidriftToggleMute}
+            onRemoteVolumeStep={handleVidriftVolumeStep}
+            onRemoteToggleFullscreen={handleToggleFullscreen}
+            onSelectQuality={handleSelectVidriftQuality}
+            onSelectSubtitle={handleSelectVidriftSubtitle}
+            onDismissNotice={() => setVidriftNotice(null)}
+          />
+        )
+  );
+
+  const playerBox = (
+      <div
+        ref={playerContainerRef}
+        data-tv-watch={tvWatchMode ? 'true' : undefined}
+        className={
+          tvWatchMode
+            ? 'tv-video-frame fixed inset-0 z-[200] bg-black overflow-hidden'
+            : `tv-video-frame relative w-full aspect-video ${isTvDevice ? 'rounded-xl' : 'rounded-2xl'} overflow-hidden bg-black border shadow-2xl transition-colors ${
+                playerFrameActive ? 'border-[#E50914] ring-2 ring-[#E50914]/70' : 'border-white/10'
+              }`
+        }
+      >
+        {playerSurface}
+      </div>
+  );
+
+  // ---- TV small screen: video + remote row on the left, sources on the right, all on one screen ----
+  const tvPlayerReady = Boolean(playerUrl && !playbackError && playbackGate === 'active');
+  const tvPaused = tvBarControls ? tvBarControls.paused : true;
+  const tvPlayPause = () => {
+    if (selectedProvider.id === 'vidrift' && vidriftStateReady) {
+      // VidRift starts from its own Play button: put the remote in the video (press OK there)
+      if (vidriftHasStarted) handleVidriftPlayPause();
+      else enterPlayerFrameControl();
+      return;
+    }
+    if (bridgeState) handleBridgePlayPause();
+    else sendBridgeCommand('toggle');
+  };
+  const tvSeek = (seconds: number) => {
+    if (vidriftBarActive) handleVidriftSeek(seconds);
+    else handleBridgeSeek(seconds);
+  };
+  const tvBtn =
+    'h-10 px-3.5 rounded-lg bg-white/10 hover:bg-white/20 border border-white/12 text-white text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:pointer-events-none';
+  const tvChip = (selected: boolean) =>
+    `min-h-[36px] px-2.5 py-1.5 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 min-w-0 cursor-pointer border transition-colors ${
+      selected
+        ? 'bg-[#E50914] border-[#E50914] text-white'
+        : 'bg-white/8 hover:bg-white/15 border-white/10 text-zinc-200'
+    }`;
+  const tvServerOptions =
+    selectedProvider.id !== 'vidrift' && selectedProvider.serverOptions && selectedProvider.serverOptions.length > 1
+      ? selectedProvider.serverOptions
+      : null;
+
+  const tvTopSection = (
+    <>
+      <div className="flex items-start gap-4">
+        <div className="w-[62%] shrink-0 min-w-0">
+          {playerBox}
+          {tvWatchOverlay}
+
+          {/* Remote row right under the video (never over it) */}
+          <div data-tv-row="tv-player-controls" className="mt-2 flex items-center gap-2">
+            <button
+              ref={overlayPrimaryRef}
+              type="button"
+              data-tv-autofocus="true"
+              disabled={!tvPlayerReady}
+              onClick={tvPlayPause}
+              className="h-10 min-w-[104px] px-4 rounded-lg bg-white hover:bg-zinc-200 text-black text-sm font-bold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:pointer-events-none"
+            >
+              {tvPaused ? <Play className="w-4 h-4 fill-current" /> : <span className="w-4 h-4 inline-flex gap-[3px] justify-center"><span className="w-[4px] h-4 bg-current rounded-sm" /><span className="w-[4px] h-4 bg-current rounded-sm" /></span>}
+              <span>{tvPaused ? 'Play' : 'Pause'}</span>
+            </button>
+            <button type="button" disabled={!tvPlayerReady || !tvBarControls} onClick={() => tvSeek(-10)} className={tvBtn} aria-label="Back 10 seconds">
+              <ChevronLeft className="w-4 h-4" />
+              <span>10s</span>
+            </button>
+            <button type="button" disabled={!tvPlayerReady || !tvBarControls} onClick={() => tvSeek(10)} className={tvBtn} aria-label="Forward 10 seconds">
+              <span>10s</span>
+              <ChevronRight className="w-4 h-4" />
+            </button>
+            {remoteControlMode === 'button' && (
+              <button
+                ref={controlPlayerBtnRef}
+                type="button"
+                disabled={!tvPlayerReady}
+                onClick={enterPlayerFrameControl}
+                className={tvBtn}
+              >
+                <Gamepad2 className="w-4 h-4" />
+                <span>Player</span>
+              </button>
+            )}
+            <button type="button" disabled={!playerUrl || Boolean(playbackError)} onClick={handleToggleFullscreen} className={tvBtn}>
+              <Maximize className="w-4 h-4" />
+              <span>Full Screen</span>
+            </button>
+          </div>
+          <p className="mt-1.5 text-[11px] text-zinc-500">
+            Player: remote inside the video (OK play/pause, ◀ ▶ skip, ▼ its CC / settings) · Back returns here
+          </p>
+        </div>
+
+        <aside className="flex-1 min-w-0 flex flex-col gap-3 max-h-[calc(100vh-84px)] overflow-y-auto no-scrollbar pb-2">
+          <div data-tv-row="tv-watch-header" className="flex items-center gap-2 min-w-0">
+            <button ref={backBtnRef} type="button" onClick={onBack} className={tvChip(false)}>
+              <ArrowLeft className="w-4 h-4" />
+              <span>Back</span>
+            </button>
+            <div className="min-w-0">
+              {title && <p className="text-sm font-bold text-white truncate">{title}</p>}
+              {mode === 'tv' && (
+                <p className="text-xs text-zinc-400 tabular-nums truncate">
+                  S{season} · E{episode}
+                  {currentEpisodeInfo?.name ? ` — ${currentEpisodeInfo.name}` : ''}
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div data-tv-row="tv-sources">
+            <p className="mb-1.5 text-xs font-semibold text-zinc-400 inline-flex items-center gap-1.5">
+              Source
+              {playerUrl && !iframeLoaded && !playbackError && (
+                <Loader2 className="w-3.5 h-3.5 text-[#E50914] animate-spin" />
+              )}
+            </p>
+            <div className="grid grid-cols-3 gap-1.5">
+              {enabledProviders.map((provider) => {
+                const selected = provider.id === selectedProvider.id;
+                return (
+                  <button
+                    key={provider.id}
+                    type="button"
+                    aria-pressed={selected}
+                    onClick={() => handleSelectProvider(provider.id)}
+                    className={tvChip(selected)}
+                  >
+                    {selected && <Check className="w-3.5 h-3.5 shrink-0" />}
+                    <span className="truncate">{provider.name}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {tvServerOptions && (
+            <div data-tv-row="tv-servers">
+              <p className="mb-1.5 text-xs font-semibold text-zinc-400">Server</p>
+              <div className="grid grid-cols-3 gap-1.5">
+                {tvServerOptions.map((opt) => {
+                  const selected = opt.value === activeProviderServer;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => handleSelectProviderServer(opt.value)}
+                      className={`${tvChip(selected)} !min-h-[32px] !py-1`}
+                    >
+                      <span className="truncate">{opt.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          <div data-tv-row="tv-watch-tools" className="flex flex-wrap gap-1.5">
+            <button type="button" onClick={() => setPlayerReloadKey((k) => k + 1)} className={tvChip(false)}>
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Reload</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => updateShieldSettings({ enabled: !shieldSettings.enabled })}
+              className={tvChip(false)}
+            >
+              {shieldActive ? <ShieldCheck className="w-3.5 h-3.5" /> : <ShieldAlert className="w-3.5 h-3.5" />}
+              <span>{shieldActive ? 'Shield On' : 'Shield Off'}</span>
+            </button>
+            <button type="button" onClick={() => onOpenDetails(tmdbId, mode)} className={tvChip(false)}>
+              <Info className="w-3.5 h-3.5" />
+              <span>Details</span>
+            </button>
+          </div>
+        </aside>
+      </div>
+
+      {/* VidRift audio / sources / servers: below, the page scrolls to them */}
+      {selectedProvider.id === 'vidrift' && <div className="mt-4">{sourceVariants}</div>}
+    </>
+  );
+
   return (
-    <div className="max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 pt-16 md:pt-24 pb-14">
+    <div
+      className={
+        isTvDevice
+          ? 'max-w-[1440px] mx-auto px-5 pt-[72px] pb-14'
+          : 'max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 pt-16 md:pt-24 pb-14'
+      }
+    >
+      {isTvDevice ? tvTopSection : (
+      <>
       {/* Top Action Bar */}
       <div data-tv-row="watch-actions" className="flex flex-wrap items-center justify-between gap-3 mb-4">
         <div className="flex items-center gap-3 min-w-0">
@@ -2466,39 +2696,7 @@ export function VideoPlayer({
         onSelectProvider={handleSelectProvider}
       />
 
-      {/* In-Player Server / Multi-Audio Tracks / Separate Source Variants stacked directly under Players for instant remote Up/Down switching */}
-      {!playbackError &&
-        urlResolution.ok &&
-        (selectedProvider.id === 'vidrift' ||
-          Boolean(selectedProvider.serverOptions && selectedProvider.serverOptions.length > 1)) && (
-          <PlayerSourceVariants
-            providerName={selectedProvider.name}
-            discovering={selectedProvider.id === 'vidrift' ? vidriftDiscovering : false}
-            audios={vidriftAudios}
-            activeAudioValue={vidriftActiveAudio}
-            sources={vidriftSources}
-            activeSourceValue={vidriftActiveSource}
-            servers={vidriftServers}
-            activeServerValue={vidriftActiveServer}
-            providerServerOptions={selectedProvider.serverOptions}
-            activeProviderServer={activeProviderServer}
-            providerServerNote={selectedProvider.serverNote}
-            remoteControls={vidriftRemoteControls}
-            notice={vidriftNotice}
-            onSelectAudio={handleSelectVidriftAudio}
-            onSelectSource={handleSelectVidriftSource}
-            onSelectServer={handleSelectVidriftServer}
-            onSelectProviderServer={handleSelectProviderServer}
-            onRemotePlayPause={handleVidriftPlayPause}
-            onRemoteSeek={handleVidriftSeek}
-            onRemoteToggleMute={handleVidriftToggleMute}
-            onRemoteVolumeStep={handleVidriftVolumeStep}
-            onRemoteToggleFullscreen={handleToggleFullscreen}
-            onSelectQuality={handleSelectVidriftQuality}
-            onSelectSubtitle={handleSelectVidriftSubtitle}
-            onDismissNotice={() => setVidriftNotice(null)}
-          />
-        )}
+      {sourceVariants}
 
       {shieldStatus.globalActive && shieldStatus.hasCustomException && (
         <div
@@ -2569,19 +2767,7 @@ export function VideoPlayer({
       )}
 
       {/* Responsive 16:9 Multi-Provider Player */}
-      <div
-        ref={playerContainerRef}
-        data-tv-watch={tvWatchMode ? 'true' : undefined}
-        className={
-          tvWatchMode
-            ? 'tv-video-frame fixed inset-0 z-[200] bg-black overflow-hidden'
-            : `tv-video-frame relative w-full aspect-video rounded-2xl overflow-hidden bg-black border shadow-2xl transition-colors ${
-                playerFrameActive ? 'border-[#E50914] ring-2 ring-[#E50914]/70' : 'border-white/10'
-              }`
-        }
-      >
-        {playerSurface}
-      </div>
+      {playerBox}
       {tvWatchOverlay}
 
       {/* Remote control bar sits BELOW the video, never over it (Fire TV black-picture issue) */}
@@ -2604,6 +2790,9 @@ export function VideoPlayer({
           onOpenPlayerFrame={enterPlayerFrameControl}
           onDismissNotice={() => setVidriftNotice(null)}
         />
+      )}
+
+      </>
       )}
 
       {/* TV Episode Prev / Next Controls */}
