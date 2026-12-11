@@ -2,6 +2,11 @@ import { useCallback, useEffect, useState } from 'react';
 import type { AppRoute, BrowseCategoryId } from '../types/media';
 
 const VALID_BROWSE_CATEGORIES = new Set<BrowseCategoryId>([
+  'trending-all',
+  'new-all',
+  'top-rated-all',
+  'english-all',
+  'hindi-all',
   'trending-movies',
   'new-movies',
   'popular-movies',
@@ -15,6 +20,9 @@ const VALID_BROWSE_CATEGORIES = new Set<BrowseCategoryId>([
   'pakistani-trending',
   'pakistani-new',
   'pakistani-popular',
+  'punjabi-trending',
+  'punjabi-popular',
+  'punjabi-new',
   'punjabi-trending-movies',
   'punjabi-popular-movies',
   'punjabi-new-movies',

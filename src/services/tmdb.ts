@@ -235,16 +235,77 @@ export interface DiscoverMediaOptions {
   minVotes?: number;
 }
 
+export function mediaIdentityKey(item: Pick<MediaSummary, 'mediaType' | 'id'>): string {
+  return `${item.mediaType}:${item.id}`;
+}
+
 export function deduplicateMedia(items: MediaSummary[]): MediaSummary[] {
   const seen = new Set<string>();
   const unique: MediaSummary[] = [];
   for (const item of items) {
-    const key = `${item.mediaType}:${item.id}`;
+    const key = mediaIdentityKey(item);
     if (seen.has(key)) continue;
     seen.add(key);
     unique.push(item);
   }
   return unique;
+}
+
+export function interleaveMedia(
+  primary: MediaSummary[],
+  secondary: MediaSummary[],
+  limit?: number
+): MediaSummary[] {
+  const seen = new Set<string>();
+  const mixed: MediaSummary[] = [];
+  const maxLen = Math.max(primary.length, secondary.length);
+
+  for (let i = 0; i < maxLen; i += 1) {
+    const first = primary[i];
+    if (first) {
+      const key = mediaIdentityKey(first);
+      if (!seen.has(key)) {
+        seen.add(key);
+        mixed.push(first);
+        if (limit !== undefined && mixed.length >= limit) return mixed;
+      }
+    }
+
+    const second = secondary[i];
+    if (second) {
+      const key = mediaIdentityKey(second);
+      if (!seen.has(key)) {
+        seen.add(key);
+        mixed.push(second);
+        if (limit !== undefined && mixed.length >= limit) return mixed;
+      }
+    }
+  }
+
+  return mixed;
+}
+
+export function takeUniqueForShelf(
+  candidates: MediaSummary[],
+  seenKeys: Set<string>,
+  limit = 20,
+  commit = true
+): MediaSummary[] {
+  const picked: MediaSummary[] = [];
+  const localSeen = new Set<string>();
+
+  for (const item of candidates) {
+    const key = mediaIdentityKey(item);
+    if (seenKeys.has(key) || localSeen.has(key)) continue;
+    localSeen.add(key);
+    if (commit) {
+      seenKeys.add(key);
+    }
+    picked.push(item);
+    if (picked.length >= limit) break;
+  }
+
+  return picked;
 }
 
 export function isStrictPakistaniDrama(item: MediaSummary): boolean {

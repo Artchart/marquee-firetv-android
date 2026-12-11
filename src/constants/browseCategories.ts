@@ -7,6 +7,7 @@ import {
   fetchTrending,
   fetchTvCategory,
   getTodayIsoDate,
+  interleaveMedia,
   type PaginatedMediaResult,
 } from '../services/tmdb';
 import type { BrowseCategoryId, MediaType } from '../types/media';
@@ -17,13 +18,51 @@ export interface BrowseCategoryMeta {
   id: BrowseCategoryId;
   title: string;
   subtitle: string;
-  mediaType: MediaType;
+  mediaType: MediaType | 'all';
   fixedLanguage?: 'en' | 'hi' | 'ur' | 'pa';
   fixedOriginCountry?: 'PK';
   defaultSort: BrowseSortOption;
 }
 
 export const BROWSE_CATEGORIES: Record<BrowseCategoryId, BrowseCategoryMeta> = {
+  'trending-all': {
+    id: 'trending-all',
+    title: 'Trending Now',
+    subtitle: 'Currently trending movies and TV series combined across TMDB.',
+    mediaType: 'all',
+    defaultSort: 'trending',
+  },
+  'new-all': {
+    id: 'new-all',
+    title: 'New & Notable Releases',
+    subtitle: 'Recently released films and newly premiered series, newest first.',
+    mediaType: 'all',
+    defaultSort: 'latest',
+  },
+  'top-rated-all': {
+    id: 'top-rated-all',
+    title: 'Top Rated & Acclaimed',
+    subtitle: 'Highest-rated films and television series across TMDB.',
+    mediaType: 'all',
+    defaultSort: 'top_rated',
+  },
+  'english-all': {
+    id: 'english-all',
+    title: 'English Movies & Series',
+    subtitle: 'Original English-language films and series blended in one catalog.',
+    mediaType: 'all',
+    fixedLanguage: 'en',
+    defaultSort: 'popular',
+  },
+  'hindi-all': {
+    id: 'hindi-all',
+    title: 'Hindi Cinema & Series',
+    subtitle:
+      'Original Hindi-language movies and series. Provider audio depends on the active player.',
+    mediaType: 'all',
+    fixedLanguage: 'hi',
+    defaultSort: 'popular',
+  },
   'trending-movies': {
     id: 'trending-movies',
     title: 'Trending Movies',
@@ -130,6 +169,33 @@ export const BROWSE_CATEGORIES: Record<BrowseCategoryId, BrowseCategoryMeta> = {
     fixedOriginCountry: 'PK',
     defaultSort: 'popular',
   },
+  'punjabi-trending': {
+    id: 'punjabi-trending',
+    title: 'Trending Punjabi Cinema & Series',
+    subtitle:
+      'Trending original Punjabi-language films and series across India and Pakistan.',
+    mediaType: 'all',
+    fixedLanguage: 'pa',
+    defaultSort: 'trending',
+  },
+  'punjabi-popular': {
+    id: 'punjabi-popular',
+    title: 'Popular Punjabi Cinema & Series',
+    subtitle:
+      'Popular original Punjabi-language films and series across India and Pakistan.',
+    mediaType: 'all',
+    fixedLanguage: 'pa',
+    defaultSort: 'popular',
+  },
+  'punjabi-new': {
+    id: 'punjabi-new',
+    title: 'New Punjabi Cinema & Series',
+    subtitle:
+      'Recently released original Punjabi-language films and series across India and Pakistan.',
+    mediaType: 'all',
+    fixedLanguage: 'pa',
+    defaultSort: 'latest',
+  },
   'punjabi-trending-movies': {
     id: 'punjabi-trending-movies',
     title: 'Trending Punjabi Movies',
@@ -186,19 +252,17 @@ export const BROWSE_CATEGORIES: Record<BrowseCategoryId, BrowseCategoryMeta> = {
   },
 };
 
-export async function fetchBrowseCategoryPage(
-  categoryId: BrowseCategoryId,
+async function fetchSingleMediaPage(
+  meta: BrowseCategoryMeta,
+  mediaType: MediaType,
   options: {
-    page?: number;
-    sortBy?: BrowseSortOption;
-    genreId?: number | null;
+    page: number;
+    sort: BrowseSortOption;
+    genreId: number | null;
     language?: 'all' | 'en' | 'hi';
-  } = {}
+  }
 ): Promise<PaginatedMediaResult> {
-  const meta = BROWSE_CATEGORIES[categoryId];
-  const page = options.page ?? 1;
-  const sort = options.sortBy ?? meta.defaultSort;
-  const genreId = options.genreId ?? null;
+  const { page, sort, genreId } = options;
 
   if (meta.fixedOriginCountry === 'PK') {
     if (sort === 'trending') {
@@ -220,30 +284,31 @@ export async function fetchBrowseCategoryPage(
 
   if (meta.fixedLanguage === 'pa') {
     if (sort === 'trending') {
-      return fetchPunjabiMedia(meta.mediaType, 'trending', { page, genreId });
+      return fetchPunjabiMedia(mediaType, 'trending', { page, genreId });
     }
     if (sort === 'latest') {
-      return fetchPunjabiMedia(meta.mediaType, 'new', { page, genreId });
+      return fetchPunjabiMedia(mediaType, 'new', { page, genreId });
     }
     if (sort === 'top_rated') {
-      return fetchPunjabiMedia(meta.mediaType, 'popular', {
+      return fetchPunjabiMedia(mediaType, 'popular', {
         page,
         genreId,
         sortBy: 'vote_average.desc',
-        minVotes: meta.mediaType === 'movie' ? 5 : 1,
+        minVotes: mediaType === 'movie' ? 5 : 1,
       });
     }
-    return fetchPunjabiMedia(meta.mediaType, 'popular', { page, genreId });
+    return fetchPunjabiMedia(mediaType, 'popular', { page, genreId });
   }
 
-  const effectiveLang = meta.fixedLanguage ?? (options.language && options.language !== 'all' ? options.language : null);
+  const effectiveLang =
+    meta.fixedLanguage ?? (options.language && options.language !== 'all' ? options.language : null);
 
   if (sort === 'trending' && !genreId && !effectiveLang) {
-    return fetchTrending(meta.mediaType, 'day', page);
+    return fetchTrending(mediaType, 'day', page);
   }
 
   if (sort === 'latest') {
-    return fetchNewReleases(meta.mediaType, {
+    return fetchNewReleases(mediaType, {
       page,
       genreId,
       originalLanguage: effectiveLang,
@@ -251,28 +316,74 @@ export async function fetchBrowseCategoryPage(
   }
 
   if (sort === 'popular' && !genreId && !effectiveLang) {
-    return meta.mediaType === 'movie'
+    return mediaType === 'movie'
       ? fetchMoviesCategory('popular', page)
       : fetchTvCategory('popular', page);
   }
 
   if (sort === 'top_rated' && !genreId && !effectiveLang) {
-    return meta.mediaType === 'movie'
+    return mediaType === 'movie'
       ? fetchMoviesCategory('top_rated', page)
       : fetchTvCategory('top_rated', page);
   }
 
-  const tmdbSort =
-    sort === 'top_rated'
-      ? 'vote_average.desc'
-      : 'popularity.desc';
+  const tmdbSort = sort === 'top_rated' ? 'vote_average.desc' : 'popularity.desc';
 
-  return discoverMedia(meta.mediaType, {
+  return discoverMedia(mediaType, {
     page,
     genreId,
     originalLanguage: effectiveLang,
     sortBy: tmdbSort,
     dateLte: effectiveLang ? getTodayIsoDate() : undefined,
     minVotes: sort === 'top_rated' ? (effectiveLang === 'hi' ? 35 : 150) : undefined,
+  });
+}
+
+export async function fetchBrowseCategoryPage(
+  categoryId: BrowseCategoryId,
+  options: {
+    page?: number;
+    sortBy?: BrowseSortOption;
+    genreId?: number | null;
+    language?: 'all' | 'en' | 'hi';
+    mediaType?: MediaType | 'all';
+  } = {}
+): Promise<PaginatedMediaResult> {
+  const meta = BROWSE_CATEGORIES[categoryId];
+  const page = options.page ?? 1;
+  const sort = options.sortBy ?? meta.defaultSort;
+  const genreId = options.genreId ?? null;
+  const targetMedia =
+    meta.mediaType === 'all' ? (options.mediaType ?? 'all') : meta.mediaType;
+
+  if (targetMedia === 'all') {
+    const [movieRes, tvRes] = await Promise.all([
+      fetchSingleMediaPage(meta, 'movie', {
+        page,
+        sort,
+        genreId: null,
+        language: options.language,
+      }),
+      fetchSingleMediaPage(meta, 'tv', {
+        page,
+        sort,
+        genreId: null,
+        language: options.language,
+      }),
+    ]);
+
+    return {
+      page,
+      totalPages: Math.max(movieRes.totalPages, tvRes.totalPages),
+      totalResults: movieRes.totalResults + tvRes.totalResults,
+      results: interleaveMedia(movieRes.results, tvRes.results),
+    };
+  }
+
+  return fetchSingleMediaPage(meta, targetMedia, {
+    page,
+    sort,
+    genreId,
+    language: options.language,
   });
 }

@@ -6,7 +6,7 @@ import {
   type BrowseSortOption,
 } from '../constants/browseCategories';
 import { useLoadMoreFocus } from '../hooks/useLoadMoreFocus';
-import { ApiError, fetchGenres } from '../services/tmdb';
+import { ApiError, fetchGenres, mediaIdentityKey } from '../services/tmdb';
 import type { BrowseCategoryId, Genre, MediaSummary, MediaType } from '../types/media';
 import { EmptyState, ErrorNotice, GridSkeleton, TmdbSetupNotice } from './FeedbackStates';
 import { MovieCard } from './MovieCard';
@@ -32,6 +32,7 @@ export function BrowseCategoryPage({
 }: BrowseCategoryPageProps) {
   const meta = BROWSE_CATEGORIES[category];
 
+  const [mediaFilter, setMediaFilter] = useState<MediaType | 'all'>(meta.mediaType);
   const [sortBy, setSortBy] = useState<BrowseSortOption>(meta.defaultSort);
   const [language, setLanguage] = useState<'all' | 'en' | 'hi'>(
     meta.fixedLanguage === 'en' || meta.fixedLanguage === 'hi' ? meta.fixedLanguage : 'all'
@@ -63,16 +64,33 @@ export function BrowseCategoryPage({
   });
 
   useEffect(() => {
+    setMediaFilter(meta.mediaType);
     setSortBy(meta.defaultSort);
     setLanguage(
       meta.fixedLanguage === 'en' || meta.fixedLanguage === 'hi' ? meta.fixedLanguage : 'all'
     );
     setSelectedGenre(null);
     setFilterText('');
-    fetchGenres(meta.mediaType)
-      .then((list) => setGenres(list))
-      .catch(() => setGenres([]));
   }, [category, meta.defaultSort, meta.fixedLanguage, meta.mediaType]);
+
+  useEffect(() => {
+    if (mediaFilter === 'all') {
+      setGenres([]);
+      setSelectedGenre(null);
+      return;
+    }
+    let active = true;
+    fetchGenres(mediaFilter)
+      .then((list) => {
+        if (active) setGenres(list);
+      })
+      .catch(() => {
+        if (active) setGenres([]);
+      });
+    return () => {
+      active = false;
+    };
+  }, [mediaFilter]);
 
   const loadPage = async (targetPage: number, append: boolean) => {
     if (append) {
@@ -93,8 +111,9 @@ export function BrowseCategoryPage({
       const data = await fetchBrowseCategoryPage(category, {
         page: targetPage,
         sortBy,
-        genreId: selectedGenre,
+        genreId: mediaFilter === 'all' ? null : selectedGenre,
         language,
+        mediaType: mediaFilter,
       });
 
       setPage(data.page);
@@ -102,8 +121,8 @@ export function BrowseCategoryPage({
       setTotalResults(data.totalResults);
       setItems((prev) => {
         if (!append) return data.results;
-        const seen = new Set(prev.map((m) => m.id));
-        return [...prev, ...data.results.filter((m) => !seen.has(m.id))];
+        const seen = new Set(prev.map(mediaIdentityKey));
+        return [...prev, ...data.results.filter((m) => !seen.has(mediaIdentityKey(m)))];
       });
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Unable to load category.';
@@ -125,7 +144,7 @@ export function BrowseCategoryPage({
   useEffect(() => {
     loadPage(1, false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [category, sortBy, language, selectedGenre]);
+  }, [category, mediaFilter, sortBy, language, selectedGenre]);
 
   const filteredItems = useMemo(() => {
     const q = filterText.trim().toLowerCase();
@@ -193,57 +212,91 @@ export function BrowseCategoryPage({
         </div>
       </div>
 
-      {/* Filter Toolbar: Language (when not locked) + Quick Title Filter */}
+      {/* Filter Toolbar: Media Type (mixed categories), Language (when not locked) + Quick Title Filter */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 mb-5">
-        {!meta.fixedLanguage && !meta.fixedOriginCountry ? (
-          <div
-            data-tv-row="browse-language"
-            className="flex items-center gap-1.5 p-1 rounded-xl bg-[#121217] border border-white/10 self-start"
-          >
-            {(
-              [
-                { id: 'all', label: 'All Languages' },
-                { id: 'en', label: 'English' },
-                { id: 'hi', label: 'Hindi-Language' },
-              ] as const
-            ).map((opt) => {
-              const active = language === opt.id;
-              return (
-                <button
-                  key={opt.id}
-                  type="button"
-                  onClick={() => setLanguage(opt.id)}
-                  className={`min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    active ? 'bg-white text-black font-semibold' : 'text-zinc-300 hover:text-white'
-                  }`}
-                >
-                  {opt.label}
-                </button>
-              );
-            })}
-          </div>
-        ) : (
-          <p className="text-xs sm:text-sm text-zinc-400 tabular-nums">
-            {meta.fixedOriginCountry === 'PK' ? (
-              <>
-                Origin:{' '}
-                <span className="text-zinc-200 font-medium">Pakistan (PK)</span> · Original language:{' '}
-                <span className="text-zinc-200 font-medium">Urdu (ur)</span>
-              </>
-            ) : (
-              <>
-                Filtered by original language:{' '}
-                <span className="text-zinc-200 font-medium">
-                  {meta.fixedLanguage === 'hi'
-                    ? 'Hindi (hi)'
-                    : meta.fixedLanguage === 'pa'
-                      ? 'Punjabi (pa) · India & Pakistan'
-                      : 'English (en)'}
-                </span>
-              </>
-            )}
-          </p>
-        )}
+        <div className="flex flex-wrap items-center gap-2.5">
+          {meta.mediaType === 'all' && (
+            <div
+              data-tv-row="browse-media-type"
+              className="flex items-center gap-1 p-1 rounded-xl bg-[#121217] border border-white/10"
+            >
+              {(
+                [
+                  { id: 'all', label: 'All' },
+                  { id: 'movie', label: 'Movies' },
+                  { id: 'tv', label: 'TV Series' },
+                ] as const
+              ).map((opt) => {
+                const active = mediaFilter === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      setMediaFilter(opt.id);
+                      setSelectedGenre(null);
+                    }}
+                    className={`min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      active ? 'bg-[#E50914] text-white' : 'text-zinc-300 hover:text-white'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {!meta.fixedLanguage && !meta.fixedOriginCountry ? (
+            <div
+              data-tv-row="browse-language"
+              className="flex items-center gap-1.5 p-1 rounded-xl bg-[#121217] border border-white/10"
+            >
+              {(
+                [
+                  { id: 'all', label: 'All Languages' },
+                  { id: 'en', label: 'English' },
+                  { id: 'hi', label: 'Hindi-Language' },
+                ] as const
+              ).map((opt) => {
+                const active = language === opt.id;
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => setLanguage(opt.id)}
+                    className={`min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-medium transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                      active ? 'bg-white text-black font-semibold' : 'text-zinc-300 hover:text-white'
+                    }`}
+                  >
+                    {opt.label}
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <p className="text-xs sm:text-sm text-zinc-400 tabular-nums">
+              {meta.fixedOriginCountry === 'PK' ? (
+                <>
+                  Origin:{' '}
+                  <span className="text-zinc-200 font-medium">Pakistan (PK)</span> · Original language:{' '}
+                  <span className="text-zinc-200 font-medium">Urdu (ur)</span>
+                </>
+              ) : (
+                <>
+                  Filtered by original language:{' '}
+                  <span className="text-zinc-200 font-medium">
+                    {meta.fixedLanguage === 'hi'
+                      ? 'Hindi (hi)'
+                      : meta.fixedLanguage === 'pa'
+                        ? 'Punjabi (pa) · India & Pakistan'
+                        : 'English (en)'}
+                  </span>
+                </>
+              )}
+            </p>
+          )}
+        </div>
 
         <div className="relative w-full md:w-80">
           <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />

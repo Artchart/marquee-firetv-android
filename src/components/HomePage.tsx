@@ -12,7 +12,11 @@ import {
   fetchTrending,
   fetchTvCategory,
   getTodayIsoDate,
+  interleaveMedia,
+  mediaIdentityKey,
+  takeUniqueForShelf,
   type PakistaniDramaCategory,
+  type PunjabiMediaCategory,
 } from '../services/tmdb';
 import type {
   AppRoute,
@@ -49,6 +53,7 @@ type LanguageFilter = 'all' | 'en' | 'hi';
 interface PersistedDiscoveryState {
   languageSectionFilter: LanguageFilter;
   pakistaniDramaTab: PakistaniDramaCategory;
+  punjabiTab: PunjabiMediaCategory;
   genreMediaType: MediaType;
   movieGenreId: number | null;
   tvGenreId: number | null;
@@ -61,6 +66,7 @@ function readPersistedDiscoveryState(): PersistedDiscoveryState {
   const defaults: PersistedDiscoveryState = {
     languageSectionFilter: 'all',
     pakistaniDramaTab: 'trending',
+    punjabiTab: 'trending',
     genreMediaType: 'movie',
     movieGenreId: null,
     tvGenreId: null,
@@ -78,6 +84,10 @@ function readPersistedDiscoveryState(): PersistedDiscoveryState {
       pakistaniDramaTab:
         parsed.pakistaniDramaTab === 'new' || parsed.pakistaniDramaTab === 'popular'
           ? parsed.pakistaniDramaTab
+          : 'trending',
+      punjabiTab:
+        parsed.punjabiTab === 'new' || parsed.punjabiTab === 'popular'
+          ? parsed.punjabiTab
           : 'trending',
       genreMediaType: parsed.genreMediaType === 'tv' ? 'tv' : 'movie',
       movieGenreId:
@@ -108,25 +118,17 @@ function savePersistedDiscoveryState(state: PersistedDiscoveryState): void {
 
 interface HomeData {
   featured: MediaSummary[];
-  trendingMovies: MediaSummary[];
-  newMovies: MediaSummary[];
-  popularMovies: MediaSummary[];
-  trendingTv: MediaSummary[];
-  newTv: MediaSummary[];
-  popularTv: MediaSummary[];
+  trendingMixed: MediaSummary[];
+  newMixed: MediaSummary[];
+  topRatedMixed: MediaSummary[];
+  englishMixed: MediaSummary[];
+  hindiMixed: MediaSummary[];
   pakistaniTrending: MediaSummary[];
   pakistaniNew: MediaSummary[];
   pakistaniPopular: MediaSummary[];
-  punjabiTrendingMovies: MediaSummary[];
-  punjabiPopularMovies: MediaSummary[];
-  punjabiNewMovies: MediaSummary[];
-  punjabiTrendingTv: MediaSummary[];
-  punjabiPopularTv: MediaSummary[];
-  punjabiNewTv: MediaSummary[];
-  englishMovies: MediaSummary[];
-  hindiMovies: MediaSummary[];
-  englishTv: MediaSummary[];
-  hindiTv: MediaSummary[];
+  punjabiTrending: MediaSummary[];
+  punjabiNew: MediaSummary[];
+  punjabiPopular: MediaSummary[];
   movieGenres: Genre[];
   tvGenres: Genre[];
 }
@@ -189,10 +191,10 @@ export function HomePage({
         trendingAllRes,
         trendingMoviesRes,
         newMoviesRes,
-        popularMoviesRes,
+        topRatedMoviesRes,
         trendingTvRes,
         newTvRes,
-        popularTvRes,
+        topRatedTvRes,
         pakistaniTrendingRes,
         pakistaniNewRes,
         pakistaniPopularRes,
@@ -212,10 +214,10 @@ export function HomePage({
         fetchTrending('all', 'week', 1),
         fetchTrending('movie', 'day', 1),
         fetchNewReleases('movie', { page: 1 }),
-        fetchMoviesCategory('popular', 1),
+        fetchMoviesCategory('top_rated', 1),
         fetchTrending('tv', 'day', 1),
         fetchNewReleases('tv', { page: 1 }),
-        fetchTvCategory('popular', 1),
+        fetchTvCategory('top_rated', 1),
         fetchPakistaniDramas('trending', { page: 1 }),
         fetchPakistaniDramas('new', { page: 1 }),
         fetchPakistaniDramas('popular', { page: 1 }),
@@ -253,29 +255,75 @@ export function HomePage({
         fetchGenres('tv').catch(() => [] as Genre[]),
       ]);
 
+      const seenKeys = new Set<string>();
       const featuredPool = trendingAllRes.results.filter((m) => m.backdropPath).slice(0, 6);
+      const featured =
+        featuredPool.length > 0
+          ? featuredPool
+          : interleaveMedia(trendingMoviesRes.results, trendingTvRes.results, 6);
+      for (const item of featured) {
+        seenKeys.add(mediaIdentityKey(item));
+      }
+
+      const trendingMixed = takeUniqueForShelf(
+        interleaveMedia(trendingMoviesRes.results, trendingTvRes.results),
+        seenKeys,
+        20,
+        true
+      );
+      const newMixed = takeUniqueForShelf(
+        interleaveMedia(newMoviesRes.results, newTvRes.results),
+        seenKeys,
+        20,
+        true
+      );
+      const topRatedMixed = takeUniqueForShelf(
+        interleaveMedia(topRatedMoviesRes.results, topRatedTvRes.results),
+        seenKeys,
+        20,
+        true
+      );
+      const englishMixed = takeUniqueForShelf(
+        interleaveMedia(englishMoviesRes.results, englishTvRes.results),
+        seenKeys,
+        20,
+        true
+      );
+      const hindiMixed = takeUniqueForShelf(
+        interleaveMedia(hindiMoviesRes.results, hindiTvRes.results),
+        seenKeys,
+        20,
+        true
+      );
 
       setData({
-        featured: featuredPool.length > 0 ? featuredPool : trendingMoviesRes.results.slice(0, 6),
-        trendingMovies: trendingMoviesRes.results,
-        newMovies: newMoviesRes.results,
-        popularMovies: popularMoviesRes.results,
-        trendingTv: trendingTvRes.results,
-        newTv: newTvRes.results,
-        popularTv: popularTvRes.results,
-        pakistaniTrending: pakistaniTrendingRes.results,
-        pakistaniNew: pakistaniNewRes.results,
-        pakistaniPopular: pakistaniPopularRes.results,
-        punjabiTrendingMovies: punjabiTrendingMoviesRes.results,
-        punjabiPopularMovies: punjabiPopularMoviesRes.results,
-        punjabiNewMovies: punjabiNewMoviesRes.results,
-        punjabiTrendingTv: punjabiTrendingTvRes.results,
-        punjabiPopularTv: punjabiPopularTvRes.results,
-        punjabiNewTv: punjabiNewTvRes.results,
-        englishMovies: englishMoviesRes.results,
-        hindiMovies: hindiMoviesRes.results,
-        englishTv: englishTvRes.results,
-        hindiTv: hindiTvRes.results,
+        featured,
+        trendingMixed,
+        newMixed,
+        topRatedMixed,
+        englishMixed,
+        hindiMixed,
+        pakistaniTrending: takeUniqueForShelf(pakistaniTrendingRes.results, seenKeys, 20, false),
+        pakistaniNew: takeUniqueForShelf(pakistaniNewRes.results, seenKeys, 20, false),
+        pakistaniPopular: takeUniqueForShelf(pakistaniPopularRes.results, seenKeys, 20, false),
+        punjabiTrending: takeUniqueForShelf(
+          interleaveMedia(punjabiTrendingMoviesRes.results, punjabiTrendingTvRes.results),
+          seenKeys,
+          20,
+          false
+        ),
+        punjabiNew: takeUniqueForShelf(
+          interleaveMedia(punjabiNewMoviesRes.results, punjabiNewTvRes.results),
+          seenKeys,
+          20,
+          false
+        ),
+        punjabiPopular: takeUniqueForShelf(
+          interleaveMedia(punjabiPopularMoviesRes.results, punjabiPopularTvRes.results),
+          seenKeys,
+          20,
+          false
+        ),
         movieGenres: movieGenresList,
         tvGenres: tvGenresList,
       });
@@ -482,6 +530,7 @@ export function HomePage({
 
   const langFilter = discoveryState.languageSectionFilter;
   const pakistaniTab = discoveryState.pakistaniDramaTab;
+  const punjabiTab = discoveryState.punjabiTab;
 
   const pakistaniTabMeta: Record<
     PakistaniDramaCategory,
@@ -507,7 +556,36 @@ export function HomePage({
     },
   };
 
+  const punjabiTabMeta: Record<
+    PunjabiMediaCategory,
+    { label: string; subtitle: string; items: MediaSummary[]; route: AppRoute }
+  > = {
+    trending: {
+      label: 'Trending Punjabi Cinema & Series',
+      subtitle: 'Trending Punjabi-language films and series across India and Pakistan',
+      items: data.punjabiTrending,
+      route: { view: 'browse', category: 'punjabi-trending' },
+    },
+    new: {
+      label: 'New Punjabi Cinema & Series',
+      subtitle: 'Recently released Punjabi-language films and series, newest first',
+      items: data.punjabiNew,
+      route: { view: 'browse', category: 'punjabi-new' },
+    },
+    popular: {
+      label: 'Popular Punjabi Cinema & Series',
+      subtitle: 'Popular Punjabi-language cinema and series across India and Pakistan',
+      items: data.punjabiPopular,
+      route: { view: 'browse', category: 'punjabi-popular' },
+    },
+  };
+
   const activePakistaniMeta = pakistaniTabMeta[pakistaniTab];
+  const activePunjabiMeta = punjabiTabMeta[punjabiTab];
+  const hasAnyPunjabi =
+    data.punjabiTrending.length > 0 ||
+    data.punjabiNew.length > 0 ||
+    data.punjabiPopular.length > 0;
 
   return (
     <div className="tv-home-page pb-12">
@@ -563,54 +641,29 @@ export function HomePage({
           </ContentRow>
         )}
 
-        {/* B. Trending Movies */}
+        {/* B. Mixed Global Shelves (Movies + Series) */}
         {renderMediaRow(
-          'trending-movies',
-          'Trending Movies',
-          data.trendingMovies,
-          { view: 'browse', category: 'trending-movies' }
+          'trending-all',
+          'Trending Now',
+          data.trendingMixed,
+          { view: 'browse', category: 'trending-all' },
+          'Top movies and series trending right now'
         )}
 
-        {/* C. New Movies */}
         {renderMediaRow(
-          'new-movies',
-          'New Movies',
-          data.newMovies,
-          { view: 'browse', category: 'new-movies' },
-          'Recently released films, newest first'
+          'new-all',
+          'New & Notable Releases',
+          data.newMixed,
+          { view: 'browse', category: 'new-all' },
+          'Recently released films and newly premiered series'
         )}
 
-        {/* D. Popular Movies */}
         {renderMediaRow(
-          'popular-movies',
-          'Popular Movies',
-          data.popularMovies,
-          { view: 'browse', category: 'popular-movies' }
-        )}
-
-        {/* E. Trending TV Series */}
-        {renderMediaRow(
-          'trending-tv',
-          'Trending TV Series',
-          data.trendingTv,
-          { view: 'browse', category: 'trending-tv' }
-        )}
-
-        {/* F. New TV Series */}
-        {renderMediaRow(
-          'new-tv',
-          'New TV Series',
-          data.newTv,
-          { view: 'browse', category: 'new-tv' },
-          'Recently premiered shows, newest first'
-        )}
-
-        {/* G. Popular TV Series */}
-        {renderMediaRow(
-          'popular-tv',
-          'Popular TV Series',
-          data.popularTv,
-          { view: 'browse', category: 'popular-tv' }
+          'top-rated-all',
+          'Top Rated & Acclaimed',
+          data.topRatedMixed,
+          { view: 'browse', category: 'top-rated-all' },
+          'Highest-rated films and television series across TMDB'
         )}
 
         {/* H. Pakistani Dramas (Dedicated Category Separate from Hindi) */}
@@ -694,7 +747,7 @@ export function HomePage({
           )}
         </ContentRow>
 
-        {/* 4. Language Categories */}
+        {/* Language Categories (Mixed Movies + Series per Language) */}
         <section className="tv-home-section-wrap pt-6 pb-2">
           <div className="tv-home-section-inner max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 mb-2 flex flex-col sm:flex-row sm:items-end justify-between gap-4">
             <div>
@@ -702,8 +755,7 @@ export function HomePage({
                 Browse by Language
               </h2>
               <p className="tv-section-subtitle mt-1 text-xs sm:text-sm text-zinc-400">
-                Filtered by TMDB original spoken-language metadata. Dubbed audio depends on the
-                active playback provider.
+                Mixed films and series by TMDB original spoken-language metadata.
               </p>
             </div>
 
@@ -742,45 +794,23 @@ export function HomePage({
 
           {(langFilter === 'all' || langFilter === 'en') &&
             renderMediaRow(
-              'lang-en-movies',
-              'English Movies',
-              data.englishMovies,
-              { view: 'browse', category: 'english-movies' },
-              'Original English-language films'
-            )}
-
-          {(langFilter === 'all' || langFilter === 'en') &&
-            renderMediaRow(
-              'lang-en-tv',
-              'English TV Series',
-              data.englishTv,
-              { view: 'browse', category: 'english-tv' },
-              'Original English-language series'
+              'lang-en-all',
+              'English Movies & Series',
+              data.englishMixed,
+              { view: 'browse', category: 'english-all' },
+              'Original English-language films and series'
             )}
 
           {(langFilter === 'all' || langFilter === 'hi') && (
             <div className="tv-indian-band bg-gradient-to-b from-amber-950/26 via-amber-950/10 to-transparent border-y border-amber-500/15 mt-1">
               {renderMediaRow(
-                'lang-hi-movies',
-                'Hindi-Language Movies',
-                data.hindiMovies,
-                { view: 'browse', category: 'hindi-movies' },
-                'Original Hindi-language films · provider audio varies by stream',
+                'lang-hi-all',
+                'Hindi Cinema & Series',
+                data.hindiMixed,
+                { view: 'browse', category: 'hindi-all' },
+                'Original Hindi-language films and series · provider audio varies by stream',
                 {
-                  eyebrow: 'India · Hindi Cinema',
-                  accentTone: 'amber',
-                  className: 'tv-indian-row',
-                }
-              )}
-
-              {renderMediaRow(
-                'lang-hi-tv',
-                'Hindi-Language TV Series',
-                data.hindiTv,
-                { view: 'browse', category: 'hindi-tv' },
-                'Original Hindi-language series · provider audio varies by stream',
-                {
-                  eyebrow: 'India · Hindi Drama & Series',
+                  eyebrow: 'India · Hindi Cinema & Series',
                   accentTone: 'amber',
                   className: 'tv-indian-row',
                 }
@@ -789,96 +819,85 @@ export function HomePage({
           )}
         </section>
 
-        {/* Punjabi Movies */}
-        {(data.punjabiTrendingMovies.length > 0 ||
-          data.punjabiPopularMovies.length > 0 ||
-          data.punjabiNewMovies.length > 0) && (
-          <section className="tv-home-section-wrap pt-6 pb-2" aria-labelledby="home-punjabi-movies-heading">
-            <div className="tv-home-section-inner max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 mb-2">
-              <h2
-                id="home-punjabi-movies-heading"
-                className="tv-section-title font-display text-xl sm:text-2xl font-extrabold tracking-tight text-white"
+        {/* Punjabi Cinema & Series Spotlight (Single Tabbed Mixed Shelf) */}
+        {hasAnyPunjabi && (
+          <ContentRow
+            eyebrow="India & Pakistan · Punjabi"
+            title="Punjabi Cinema & Series"
+            subtitle={activePunjabiMeta.subtitle}
+            actionLabel="View All"
+            actionAriaLabel={`View all ${activePunjabiMeta.label}`}
+            onAction={() => onNavigate(activePunjabiMeta.route)}
+            headerControls={
+              <div
+                data-tv-row="home-punjabi-tabs"
+                className="tv-tab-group flex items-center gap-1 p-1 rounded-xl bg-[#121217] border border-white/10"
               >
-                Punjabi Movies
-              </h2>
-              <p className="tv-section-subtitle mt-1 text-xs sm:text-sm text-zinc-400">
-                Original Punjabi-language cinema from India and Pakistan.
-              </p>
-            </div>
-
-            {renderMediaRow(
-              'pa-trending-movies',
-              'Trending Punjabi Movies',
-              data.punjabiTrendingMovies,
-              { view: 'browse', category: 'punjabi-trending-movies' },
-              'Currently trending original Punjabi-language films',
-              { eyebrow: 'India & Pakistan · Punjabi' }
+                {(
+                  [
+                    { id: 'trending', label: 'Trending', ariaLabel: 'Trending Punjabi Cinema & Series' },
+                    { id: 'new', label: 'New', ariaLabel: 'New Punjabi Cinema & Series' },
+                    { id: 'popular', label: 'Popular', ariaLabel: 'Popular Punjabi Cinema & Series' },
+                  ] as const
+                ).map((tab) => {
+                  const active = punjabiTab === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      aria-label={tab.ariaLabel}
+                      aria-pressed={active}
+                      data-tv-focus-key={`pa-tab-${tab.id}`}
+                      onClick={() =>
+                        updateDiscoveryState((prev) => ({
+                          ...prev,
+                          punjabiTab: tab.id,
+                        }))
+                      }
+                      className={`tv-tab-btn min-h-[38px] px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E50914] ${
+                        active ? 'bg-[#E50914] text-white' : 'text-zinc-300 hover:text-white'
+                      }`}
+                    >
+                      {tab.label}
+                    </button>
+                  );
+                })}
+              </div>
+            }
+          >
+            {activePunjabiMeta.items.length > 0 ? (
+              activePunjabiMeta.items.map((item) => (
+                <MovieCard
+                  key={`pa-${punjabiTab}-${item.mediaType}-${item.id}`}
+                  id={item.id}
+                  mediaType={item.mediaType}
+                  title={item.title}
+                  posterPath={item.posterPath}
+                  releaseYear={item.releaseYear}
+                  voteAverage={item.voteAverage}
+                  focusKey={`pa-${punjabiTab}-${item.mediaType}-${item.id}`}
+                  inWatchlist={isInWatchlist(item.id, item.mediaType)}
+                  onSelect={() => onSelectMedia(item)}
+                  onPlay={() => onPlayMedia(item)}
+                  onToggleWatchlist={() => onToggleWatchlist(item)}
+                />
+              ))
+            ) : (
+              <div className="w-full py-6">
+                <EmptyState
+                  title={`No ${activePunjabiMeta.label.toLowerCase()} available`}
+                  description="Try switching to another Punjabi category or view the full catalog."
+                  actionLabel="Browse Popular Punjabi Titles"
+                  onAction={() =>
+                    updateDiscoveryState((prev) => ({
+                      ...prev,
+                      punjabiTab: 'popular',
+                    }))
+                  }
+                />
+              </div>
             )}
-
-            {renderMediaRow(
-              'pa-popular-movies',
-              'Popular Punjabi Movies',
-              data.punjabiPopularMovies,
-              { view: 'browse', category: 'punjabi-popular-movies' },
-              'Most popular original Punjabi-language films',
-              { eyebrow: 'India & Pakistan · Punjabi' }
-            )}
-
-            {renderMediaRow(
-              'pa-new-movies',
-              'New Punjabi Movies',
-              data.punjabiNewMovies,
-              { view: 'browse', category: 'punjabi-new-movies' },
-              'Recently released original Punjabi-language films',
-              { eyebrow: 'India & Pakistan · Punjabi' }
-            )}
-          </section>
-        )}
-
-        {/* Punjabi Series */}
-        {(data.punjabiTrendingTv.length > 0 ||
-          data.punjabiPopularTv.length > 0 ||
-          data.punjabiNewTv.length > 0) && (
-          <section className="tv-home-section-wrap pt-6 pb-2" aria-labelledby="home-punjabi-series-heading">
-            <div className="tv-home-section-inner max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 mb-2">
-              <h2
-                id="home-punjabi-series-heading"
-                className="tv-section-title font-display text-xl sm:text-2xl font-extrabold tracking-tight text-white"
-              >
-                Punjabi Series
-              </h2>
-              <p className="tv-section-subtitle mt-1 text-xs sm:text-sm text-zinc-400">
-                Original Punjabi-language series from India and Pakistan.
-              </p>
-            </div>
-
-            {renderMediaRow(
-              'pa-trending-tv',
-              'Trending Punjabi Series',
-              data.punjabiTrendingTv,
-              { view: 'browse', category: 'punjabi-trending-tv' },
-              'Currently trending original Punjabi-language series',
-              { eyebrow: 'India & Pakistan · Punjabi' }
-            )}
-
-            {renderMediaRow(
-              'pa-popular-tv',
-              'Popular Punjabi Series',
-              data.punjabiPopularTv,
-              { view: 'browse', category: 'punjabi-popular-tv' },
-              'Most popular original Punjabi-language series',
-              { eyebrow: 'India & Pakistan · Punjabi' }
-            )}
-
-            {renderMediaRow(
-              'pa-new-tv',
-              'New Punjabi Series',
-              data.punjabiNewTv,
-              { view: 'browse', category: 'punjabi-new-tv' },
-              'Recently premiered original Punjabi-language series',
-              { eyebrow: 'India & Pakistan · Punjabi' }
-            )}
-          </section>
+          </ContentRow>
         )}
 
         {/* 5. Browse by Genre */}

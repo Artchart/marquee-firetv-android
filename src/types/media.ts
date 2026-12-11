@@ -148,6 +148,11 @@ export interface WatchlistItem {
 }
 
 export type BrowseCategoryId =
+  | 'trending-all'
+  | 'new-all'
+  | 'top-rated-all'
+  | 'english-all'
+  | 'hindi-all'
   | 'trending-movies'
   | 'new-movies'
   | 'popular-movies'
@@ -161,6 +166,9 @@ export type BrowseCategoryId =
   | 'pakistani-trending'
   | 'pakistani-new'
   | 'pakistani-popular'
+  | 'punjabi-trending'
+  | 'punjabi-popular'
+  | 'punjabi-new'
   | 'punjabi-trending-movies'
   | 'punjabi-popular-movies'
   | 'punjabi-new-movies'
