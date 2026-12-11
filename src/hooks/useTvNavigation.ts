@@ -214,6 +214,15 @@ function isTextInputElement(el: Element | null): el is HTMLInputElement | HTMLTe
 }
 
 function scrollFocusedIntoView(el: HTMLElement) {
+  const isHeaderOrBottomNav = Boolean(
+    el.closest('header') || el.closest('[data-tv-bottom-nav="true"]')
+  );
+  const topSafe = document.documentElement.dataset.tvDevice === 'true' ? 58 : 86;
+  const bottomNavEl = document.querySelector<HTMLElement>('[data-tv-bottom-nav="true"]');
+  const hasBottomNav =
+    bottomNavEl && window.getComputedStyle(bottomNavEl).display !== 'none';
+  const bottomSafe = window.innerHeight - (hasBottomNav ? 76 : 20);
+
   const scrollRow = el.closest('[data-tv-row], .overflow-x-auto') as HTMLElement | null;
   if (scrollRow && scrollRow.scrollWidth > scrollRow.clientWidth) {
     el.scrollIntoView({
@@ -222,6 +231,14 @@ function scrollFocusedIntoView(el: HTMLElement) {
       inline: 'center',
     });
   } else {
+    const initialRect = el.getBoundingClientRect();
+    const alreadyVisibleAtTop =
+      window.scrollY <= 4 &&
+      initialRect.top >= topSafe &&
+      initialRect.bottom <= bottomSafe;
+    if (alreadyVisibleAtTop) {
+      return;
+    }
     el.scrollIntoView({
       behavior: 'smooth',
       block: 'nearest',
@@ -231,15 +248,10 @@ function scrollFocusedIntoView(el: HTMLElement) {
 
   // Keep vertical clearance below fixed top navbar and above fixed bottom mobile bar
   window.requestAnimationFrame(() => {
-    if (el.closest('header') || el.closest('[data-tv-bottom-nav="true"]')) {
+    if (isHeaderOrBottomNav) {
       return;
     }
     const rect = el.getBoundingClientRect();
-    const topSafe = document.documentElement.dataset.tvDevice === 'true' ? 58 : 86;
-    const bottomNavEl = document.querySelector<HTMLElement>('[data-tv-bottom-nav="true"]');
-    const hasBottomNav =
-      bottomNavEl && window.getComputedStyle(bottomNavEl).display !== 'none';
-    const bottomSafe = window.innerHeight - (hasBottomNav ? 76 : 28);
     if (rect.top < topSafe) {
       window.scrollBy({ top: rect.top - topSafe, behavior: 'smooth' });
     } else if (rect.bottom > bottomSafe) {

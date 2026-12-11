@@ -63,7 +63,7 @@ export function HeroBanner({
           alt={`${current.title} backdrop`}
           referrerPolicy="no-referrer"
           onError={() => setBackdropFailed((prev) => ({ ...prev, [current.id]: true }))}
-          className="absolute inset-0 w-full h-full object-cover object-center transition-opacity duration-300"
+          className="tv-hero-backdrop absolute inset-0 w-full h-full object-cover object-center transition-opacity duration-300"
         />
       ) : (
         <div className="absolute inset-0 bg-gradient-to-br from-[#1C1214] via-[#0E0E12] to-[#08080A]" />
@@ -81,7 +81,7 @@ export function HeroBanner({
 
       {/* Hero Content */}
       <div className="tv-hero-inner relative z-10 w-full max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10 pt-24 pb-10 sm:pb-14 lg:pb-16 flex flex-col lg:flex-row lg:items-end justify-between gap-8">
-        <div className="max-w-2xl">
+        <div className="tv-hero-content max-w-2xl">
           <div className="tv-hero-meta flex flex-wrap items-center gap-x-2 gap-y-1 text-xs sm:text-sm font-medium text-zinc-300 tabular-nums mb-3">
             <span className="text-[#E50914] font-semibold">Featured</span>
             <span aria-hidden="true">·</span>
@@ -165,7 +165,7 @@ export function HeroBanner({
         {items.length > 1 && (
           <div
             data-tv-row="hero-featured-switcher"
-            className="flex items-center gap-3 self-start lg:self-end shrink-0"
+            className="tv-hero-switcher flex items-center gap-3 self-start lg:self-end shrink-0"
           >
             <span className="text-xs text-zinc-400 tabular-nums mr-1">
               {safeIndex + 1} / {items.length}
