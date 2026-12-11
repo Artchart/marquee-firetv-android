@@ -15,6 +15,9 @@ import {
   RotateCcw,
   ShieldAlert,
   ShieldCheck,
+  Volume1,
+  Volume2,
+  VolumeX,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
@@ -2396,6 +2399,28 @@ export function VideoPlayer({
     if (vidriftBarActive) handleVidriftSeek(seconds);
     else handleBridgeSeek(seconds);
   };
+  // Volume: VidRift through its own API, every other source through the in-player bridge
+  const tvVolumeIsVidrift = selectedProvider.id === 'vidrift' && vidriftStateReady;
+  const tvVolumeLevel = tvVolumeIsVidrift ? vidriftVolume : bridgeState?.volume ?? null;
+  const tvMuted = tvVolumeIsVidrift ? vidriftMuted : bridgeState?.muted ?? false;
+  const tvVolumeLabel =
+    tvVolumeLevel === null ? 'Volume' : tvMuted || tvVolumeLevel === 0 ? 'Muted' : `${Math.round(tvVolumeLevel * 100)}%`;
+  const tvVolumeStep = (delta: number) => {
+    if (tvVolumeIsVidrift) {
+      handleVidriftVolumeStep(delta);
+      return;
+    }
+    const current = bridgeState?.volume ?? 1;
+    const base = tvMuted && delta > 0 ? 0 : current;
+    const next = Math.round(Math.max(0, Math.min(1, base + delta)) * 10) / 10;
+    setBridgeState((prev) => (prev ? { ...prev, volume: next, muted: next === 0 } : prev));
+    sendBridgeCommand('volume', next);
+  };
+  const tvToggleMute = () => {
+    if (tvVolumeIsVidrift) handleVidriftToggleMute();
+    else if (bridgeState) handleBridgeToggleMute();
+    else sendBridgeCommand('mute');
+  };
   const tvBtn =
     'h-10 px-3.5 rounded-lg bg-white/10 hover:bg-white/20 border border-white/12 text-white text-sm font-semibold inline-flex items-center justify-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-40 disabled:pointer-events-none';
   const tvChip = (selected: boolean) =>
@@ -2452,6 +2477,39 @@ export function VideoPlayer({
             <button type="button" disabled={!playerUrl || Boolean(playbackError)} onClick={handleToggleFullscreen} className={tvBtn}>
               <Maximize className="w-4 h-4" />
               <span>Full Screen</span>
+            </button>
+          </div>
+          {/* Volume row */}
+          <div data-tv-row="tv-volume-controls" className="mt-2 flex items-center gap-2">
+            <button
+              type="button"
+              disabled={!tvPlayerReady}
+              onClick={() => tvVolumeStep(-0.1)}
+              className={tvBtn}
+              aria-label="Volume down"
+            >
+              <Volume1 className="w-4 h-4" />
+              <span>Volume −</span>
+            </button>
+            <span
+              aria-live="polite"
+              className="min-w-[64px] text-center text-sm font-semibold text-zinc-200 tabular-nums"
+            >
+              {tvVolumeLabel}
+            </span>
+            <button
+              type="button"
+              disabled={!tvPlayerReady}
+              onClick={() => tvVolumeStep(0.1)}
+              className={tvBtn}
+              aria-label="Volume up"
+            >
+              <Volume2 className="w-4 h-4" />
+              <span>Volume +</span>
+            </button>
+            <button type="button" disabled={!tvPlayerReady} onClick={tvToggleMute} className={tvBtn}>
+              <VolumeX className="w-4 h-4" />
+              <span>{tvMuted ? 'Unmute' : 'Mute'}</span>
             </button>
           </div>
           <p className="mt-1.5 text-[11px] text-zinc-500">
