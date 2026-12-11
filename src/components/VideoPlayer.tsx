@@ -16,7 +16,7 @@ import {
   ShieldAlert,
   ShieldCheck,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { formatLanguageName } from '../constants/languages';
 import {
@@ -448,14 +448,29 @@ export function VideoPlayer({
     });
   }, [playerUrl, playbackError, playbackFocusKey, remoteControlMode]);
 
-  // Fire TV / Android TV: full-screen "TV Watch Mode" (video fills the screen, remote lives in
-  // the video, Back opens a side menu). Phones and browsers keep the regular page layout.
-  const tvWatchMode = useMemo(() => isTvEnvironment(), []);
+  // Fire TV / Android TV: the video starts in its window on the regular page (sources and servers
+  // stay reachable with the remote). The Fullscreen button switches to "TV Watch Mode" (video fills
+  // the screen, remote lives in the video, Menu opens a side menu, Back returns to the window).
+  // Fullscreen only restyles the same player element, so the video never reloads.
+  const isTvDevice = useMemo(() => isTvEnvironment(), []);
+  const [tvFullscreen, setTvFullscreen] = useState(false);
+  const tvWatchMode = isTvDevice && tvFullscreen;
   const [tvMenuOpen, setTvMenuOpen] = useState(false);
 
   const sendBridgeCommand = useCallback((action: string, value?: number | boolean) => {
     iframeRef.current?.contentWindow?.postMessage({ __mq: 'cmd', action, value }, '*');
   }, []);
+
+  // TV: back to the small (windowed) player on the page; the remote lands on the bar below it
+  const exitTvFullscreen = useCallback(() => {
+    if (iframeMenuOpenRef.current) sendBridgeCommand('close-menu');
+    setTvMenuOpen(false);
+    setTvFullscreen(false);
+    exitPlayerFrameControl();
+    window.requestAnimationFrame(() => {
+      playerContainerRef.current?.scrollIntoView({ block: 'center' });
+    });
+  }, [sendBridgeCommand, exitPlayerFrameControl]);
 
   const openTvMenu = useCallback(() => {
     flushLatestProgress();
@@ -559,7 +574,7 @@ export function VideoPlayer({
         ) {
           e.preventDefault();
           if (stepBackInsidePlayer()) enterPlayerFrameControl();
-          else openTvMenu();
+          else exitTvFullscreen();
         }
         return;
       }
@@ -571,10 +586,10 @@ export function VideoPlayer({
     const handleNativeExit = () => {
       if (playbackGate !== 'active') return;
       if (tvWatchMode) {
-        // Native Back while playing: player menu -> highlighted control -> side menu
+        // Native Back while playing: player menu -> highlighted control -> small screen
         if (tvMenuOpen) return; // the side menu handles it
         if (stepBackInsidePlayer()) enterPlayerFrameControl();
-        else openTvMenu();
+        else exitTvFullscreen();
         return;
       }
       if (playerFrameActive || document.activeElement === iframeRef.current) {
@@ -651,6 +666,7 @@ export function VideoPlayer({
     tvWatchMode,
     tvMenuOpen,
     openTvMenu,
+    exitTvFullscreen,
     stepBackInsidePlayer,
     playerFrameActive,
     playerUrl,
@@ -680,6 +696,17 @@ export function VideoPlayer({
   }, [playbackError, urlResolution.ok]);
 
   const handleToggleFullscreen = () => {
+    if (isTvDevice) {
+      // TV: the player fills the screen inside the app (no reload); Back returns to the window
+      if (tvFullscreen) {
+        exitTvFullscreen();
+      } else {
+        setTvMenuOpen(false);
+        setTvFullscreen(true);
+        window.requestAnimationFrame(() => enterPlayerFrameControl());
+      }
+      return;
+    }
     const container = playerContainerRef.current;
     if (!container) return;
     if (document.fullscreenElement) {
@@ -1963,6 +1990,7 @@ export function VideoPlayer({
       </>
     );
 
+  let tvWatchOverlay: ReactNode = null;
   if (tvWatchMode) {
     const usableVidriftServers = vidriftServers.filter((srv) => srv.state !== 'failed');
     const trackItems = (
@@ -1985,6 +2013,12 @@ export function VideoPlayer({
 
     const menuItems: TvMenuItem[] = [
       { id: 'resume', label: 'Resume', onSelect: (menu) => menu.close(true) },
+      {
+        id: 'small-screen',
+        label: 'Small Screen',
+        detail: 'Sources & servers',
+        onSelect: () => exitTvFullscreen(),
+      },
       ...(mode === 'movie'
         ? [
             {
@@ -2252,32 +2286,40 @@ export function VideoPlayer({
         ? `S${season} · E${episode}${currentEpisodeInfo?.name ? ` — ${currentEpisodeInfo.name}` : ''}`
         : selectedProvider.name;
 
-    return createPortal(
-      <div className="fixed inset-0 z-[200] bg-black" data-tv-watch="true">
-        <div ref={playerContainerRef} className="tv-video-frame absolute inset-0 bg-black">
-          {playerSurface}
-        </div>
-
+    // The player itself stays in the page (restyled to fill the screen); only the menu is portaled
+    tvWatchOverlay = createPortal(
+      <>
         {tvMenuOpen && (
-          <TvWatchMenu
-            title={menuTitle}
-            subtitle={menuSubtitle}
-            items={menuItems}
-            inputMode={remoteControlMode}
-            onClose={closeTvMenu}
-          />
+          <div className="fixed inset-0 z-[210]" data-tv-watch="true">
+            <TvWatchMenu
+              title={menuTitle}
+              subtitle={menuSubtitle}
+              items={menuItems}
+              inputMode={remoteControlMode}
+              onClose={closeTvMenu}
+            />
+          </div>
         )}
 
         {!tvMenuOpen && remoteControlMode === 'mouse' && (
-          <button
-            type="button"
-            onClick={openTvMenu}
-            className="absolute top-4 right-4 z-40 h-11 px-4 rounded-full bg-black/70 border border-white/20 text-white text-sm font-semibold cursor-pointer"
-          >
-            Menu
-          </button>
+          <div className="fixed top-4 right-4 z-[210] flex gap-2" data-tv-watch="true">
+            <button
+              type="button"
+              onClick={exitTvFullscreen}
+              className="h-11 px-4 rounded-full bg-black/70 border border-white/20 text-white text-sm font-semibold cursor-pointer"
+            >
+              Small Screen
+            </button>
+            <button
+              type="button"
+              onClick={openTvMenu}
+              className="h-11 px-4 rounded-full bg-black/70 border border-white/20 text-white text-sm font-semibold cursor-pointer"
+            >
+              Menu
+            </button>
+          </div>
         )}
-      </div>,
+      </>,
       document.body
     );
   }
@@ -2503,6 +2545,8 @@ export function VideoPlayer({
         Remote in the video: OK = Play/Pause, Left/Right = skip 10s (hold to skip faster), Up/Down = show
         the player's controls. Press Back to reach the buttons below the video (subtitles, audio, fullscreen,
         sources); select the video again to return to it.
+        {isTvDevice &&
+          ' Fullscreen (below the video) fills the TV: there, Back returns to this small screen and Menu opens the player menu.'}
       </p>
 
       {playerFrameActive && playerUrl && !playbackError && (
@@ -2523,12 +2567,18 @@ export function VideoPlayer({
       {/* Responsive 16:9 Multi-Provider Player */}
       <div
         ref={playerContainerRef}
-        className={`tv-video-frame relative w-full aspect-video rounded-2xl overflow-hidden bg-black border shadow-2xl transition-colors ${
-          playerFrameActive ? 'border-[#E50914] ring-2 ring-[#E50914]/70' : 'border-white/10'
-        }`}
+        data-tv-watch={tvWatchMode ? 'true' : undefined}
+        className={
+          tvWatchMode
+            ? 'tv-video-frame fixed inset-0 z-[200] bg-black overflow-hidden'
+            : `tv-video-frame relative w-full aspect-video rounded-2xl overflow-hidden bg-black border shadow-2xl transition-colors ${
+                playerFrameActive ? 'border-[#E50914] ring-2 ring-[#E50914]/70' : 'border-white/10'
+              }`
+        }
       >
         {playerSurface}
       </div>
+      {tvWatchOverlay}
 
       {/* Remote control bar sits BELOW the video, never over it (Fire TV black-picture issue) */}
       {tvOverlayActive && tvBarControls && (
