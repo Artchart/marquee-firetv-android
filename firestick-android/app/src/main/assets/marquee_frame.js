@@ -25,6 +25,86 @@
   window.__marqueeBridge = 3;
   if (window === window.top) return; // the Marquee page itself handles its own keys
 
+  // ---------- no automatic fullscreen ----------
+  // Many players jump to fullscreen as soon as playback starts on Android. Keep the video in its
+  // window on the Marquee page (so sources can be switched with the remote) and only allow
+  // fullscreen when the user pressed the player's own fullscreen button or double-clicked the video.
+  (() => {
+    const FULLSCREEN_HINT = /full.?screen|maximi[sz]e|enlarge|plein.?[ée]cran|pantalla.?completa/i;
+    const USER_ACTION_MS = 1500;
+    let lastAction = { at: 0, target: null, type: '' };
+
+    const remember = (e) => {
+      const path = typeof e.composedPath === 'function' ? e.composedPath() : [];
+      lastAction = { at: Date.now(), target: path[0] || e.target, type: e.type };
+    };
+    for (const t of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'touchend', 'click', 'dblclick']) {
+      window.addEventListener(t, remember, true);
+    }
+
+    const describe = (el) => {
+      if (!el || el.nodeType !== 1) return '';
+      const attr = (n) => el.getAttribute(n) || '';
+      const cls = typeof el.className === 'string' ? el.className : attr('class');
+      return [
+        el.id,
+        cls,
+        attr('aria-label'),
+        attr('title'),
+        attr('data-plyr'),
+        attr('data-tooltip'),
+        attr('data-title'),
+        attr('name'),
+        el.tagName,
+      ].join(' ');
+    };
+
+    // Walk up from what was pressed (crossing shadow roots) looking for a fullscreen control
+    const isFullscreenControl = (el) => {
+      for (let i = 0; el && i < 6; i++) {
+        if (FULLSCREEN_HINT.test(describe(el))) return true;
+        el = el.parentElement || (el.getRootNode && el.getRootNode().host) || null;
+      }
+      return false;
+    };
+
+    const userAskedForFullscreen = () => {
+      if (Date.now() - lastAction.at > USER_ACTION_MS) return false;
+      if (lastAction.type === 'dblclick') return true;
+      return isFullscreenControl(lastAction.target);
+    };
+
+    const refuse = () => {
+      try {
+        return Promise.reject(new DOMException('Fullscreen only from the fullscreen button', 'NotAllowedError'));
+      } catch (e) {
+        return Promise.reject(new Error('Fullscreen only from the fullscreen button'));
+      }
+    };
+
+    const guard = (proto, name) => {
+      const original = proto && proto[name];
+      if (typeof original !== 'function') return;
+      try {
+        Object.defineProperty(proto, name, {
+          configurable: true,
+          writable: true,
+          value: function (...args) {
+            if (userAskedForFullscreen()) return original.apply(this, args);
+            return name === 'requestFullscreen' ? refuse() : undefined;
+          },
+        });
+      } catch (e) {}
+    };
+
+    for (const name of ['requestFullscreen', 'webkitRequestFullscreen', 'webkitRequestFullScreen', 'mozRequestFullScreen', 'msRequestFullscreen']) {
+      guard(window.Element && Element.prototype, name);
+    }
+    for (const name of ['webkitEnterFullscreen', 'webkitEnterFullScreen']) {
+      guard(window.HTMLVideoElement && HTMLVideoElement.prototype, name);
+    }
+  })();
+
   const MIN_VIDEO_WIDTH = 240;
   const MIN_CHILD_FRAME_HEIGHT = 135;
   const CONTROLS_IDLE_MS = 15000;
