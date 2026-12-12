@@ -31,16 +31,21 @@ export function useLoadMoreFocus({
     const loadMoreJustUnmounted = prevHasMoreRef.current && !hasMore;
 
     if (wasFocusedDuringLoadRef.current && (justFinishedLoadingMore || loadMoreJustUnmounted)) {
-      if (hasMore && loadMoreRef.current) {
-        if (document.activeElement !== loadMoreRef.current) {
-          loadMoreRef.current.focus({ preventScroll: true });
-        }
-      } else if (!hasMore && gridRef.current) {
-        const cards = Array.from(
-          gridRef.current.querySelectorAll<HTMLElement>('[data-tv-card="true"] > button')
-        );
-        const target = cards[preLoadCountRef.current] ?? cards[cards.length - 1];
-        target?.focus({ preventScroll: true });
+      const cards = gridRef.current
+        ? Array.from(gridRef.current.querySelectorAll<HTMLElement>('[data-tv-card="true"] > button'))
+        : [];
+      // Highlight the first newly loaded title and bring the new rows into view (instead of
+      // staying on Load More, which is now at the very bottom of the page)
+      const firstNew = cards.length > preLoadCountRef.current ? cards[preLoadCountRef.current] : null;
+      const target =
+        firstNew ?? (hasMore && loadMoreRef.current ? loadMoreRef.current : cards[cards.length - 1]);
+      if (target && document.activeElement !== target) {
+        target.focus({ preventScroll: true });
+      }
+      if (firstNew) {
+        const top = firstNew.getBoundingClientRect().top + window.scrollY;
+        // New row about a third of the way down, with a bit of the previous row still showing
+        window.scrollTo({ top: Math.max(0, top - window.innerHeight * 0.3), behavior: 'smooth' });
       }
       wasFocusedDuringLoadRef.current = false;
     }

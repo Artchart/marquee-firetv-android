@@ -460,6 +460,9 @@ export function useTvNavigation({
   onBack,
 }: UseTvNavigationOptions) {
   const tvModeActiveRef = useRef(false);
+  // Last arrow move: drops duplicate / too-fast repeats (TV remotes over HDMI-CEC often send
+  // one press twice, which skipped a movie)
+  const lastArrowMoveRef = useRef<{ dir: string; at: number }>({ dir: '', at: 0 });
   const lastPointerPosRef = useRef<{ x: number; y: number } | null>(null);
   const routeKeyRef = useRef(routeKey);
   const focusHistoryMapRef = useRef<Map<string, string>>(new Map());
@@ -767,6 +770,19 @@ export function useTvNavigation({
       // Inside a text input, let Left/Right move the text cursor; Up/Down exit cleanly
       if (isTextInputElement(activeEl) && (dir === 'left' || dir === 'right')) {
         return;
+      }
+
+      // One step per real press: ignore the same arrow again within 110ms (a duplicate), and
+      // while held move at most every 160ms, so the highlight never jumps past a movie
+      {
+        const now = performance.now();
+        const last = lastArrowMoveRef.current;
+        const minGap = e.repeat ? 160 : 110;
+        if (last.dir === dir && now - last.at < minGap) {
+          e.preventDefault();
+          return;
+        }
+        lastArrowMoveRef.current = { dir, at: now };
       }
 
       userInteractedOnRouteRef.current = true;
