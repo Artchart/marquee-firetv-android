@@ -322,7 +322,9 @@ function getDocumentBox(el: HTMLElement, scrollHeight: number): BoxCoords {
 function findBestCandidate(
   current: HTMLElement,
   candidates: HTMLElement[],
-  dir: Direction
+  dir: Direction,
+  /** Left / Right: also consider items that are not level with the current one */
+  relaxed = false
 ): HTMLElement | null {
   const scrollHeight = Math.max(
     document.documentElement.scrollHeight,
@@ -337,6 +339,8 @@ function findBestCandidate(
 
   for (const cand of candidates) {
     if (cand === current) continue;
+    // The relaxed Left / Right fallback stays in the page content (not the top menu / bottom bar)
+    if (relaxed && isInNavChrome(cand) && !isInNavChrome(current)) continue;
 
     // Never jump vertically to a sibling inside the exact same single-line horizontal row
     if ((dir === 'up' || dir === 'down') && currentRow && cand.closest('[data-tv-row]') === currentRow) {
@@ -350,9 +354,10 @@ function findBestCandidate(
     } else if (dir === 'down') {
       if (b.cy <= a.cy + 6 || b.top < a.top + 4) continue;
     } else if (dir === 'left') {
-      if (b.cx >= a.cx - 4) continue;
+      // Must really be to the left (an item that overlaps sideways, e.g. just below, is not)
+      if (b.cx >= a.cx - 4 || b.right > a.left + 8) continue;
     } else if (dir === 'right') {
-      if (b.cx <= a.cx + 4) continue;
+      if (b.cx <= a.cx + 4 || b.left < a.right - 8) continue;
     }
 
     if (dir === 'up' || dir === 'down') {
@@ -374,7 +379,7 @@ function findBestCandidate(
       }
     } else {
       const overlapY = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
-      if (overlapY <= -28) continue;
+      if (overlapY <= -28 && !relaxed) continue;
 
       const edgeGap =
         dir === 'right' ? Math.max(0, b.left - a.right) : Math.max(0, a.left - b.right);
@@ -789,16 +794,23 @@ export function useTvNavigation({
         const currentRow = activeEl.closest<HTMLElement>('[data-tv-row]');
         if (currentRow) {
           nextEl = findNextInRow(activeEl, currentRow, dir);
-          e.preventDefault();
-          if (nextEl) {
-            nextEl.focus({ preventScroll: true });
-            scrollFocusedIntoView(nextEl);
+          // data-tv-row-exit: past the row's last item, keep going to whatever is that way
+          if (nextEl || currentRow.dataset.tvRowExit !== 'true') {
+            e.preventDefault();
+            if (nextEl) {
+              nextEl.focus({ preventScroll: true });
+              scrollFocusedIntoView(nextEl);
+            }
+            return;
           }
-          return;
         }
       }
 
       nextEl = findBestCandidate(activeEl, allElements, dir);
+      // Nothing level with it (e.g. a side column next to a video): go to the nearest item that way
+      if (!nextEl && (dir === 'left' || dir === 'right')) {
+        nextEl = findBestCandidate(activeEl, allElements, dir, true);
+      }
       if (nextEl) {
         e.preventDefault();
         nextEl.focus({ preventScroll: true });

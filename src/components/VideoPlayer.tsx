@@ -2442,7 +2442,7 @@ export function VideoPlayer({
           {tvWatchOverlay}
 
           {/* Remote row right under the video (never over it) */}
-          <div data-tv-row="tv-player-controls" className="mt-2 flex items-center gap-2">
+          <div data-tv-row="tv-player-controls" data-tv-row-exit="true" className="mt-2 flex items-center gap-2">
             <button
               ref={overlayPrimaryRef}
               type="button"
@@ -2480,7 +2480,7 @@ export function VideoPlayer({
             </button>
           </div>
           {/* Volume row */}
-          <div data-tv-row="tv-volume-controls" className="mt-2 flex items-center gap-2">
+          <div data-tv-row="tv-volume-controls" data-tv-row-exit="true" className="mt-2 flex items-center gap-2">
             <button
               type="button"
               disabled={!tvPlayerReady}
@@ -2518,7 +2518,7 @@ export function VideoPlayer({
         </div>
 
         <aside className="flex-1 min-w-0 flex flex-col gap-3 max-h-[calc(100vh-84px)] overflow-y-auto no-scrollbar pb-2">
-          <div data-tv-row="tv-watch-header" className="flex items-center gap-2 min-w-0">
+          <div data-tv-row="tv-watch-header" data-tv-row-exit="true" className="flex items-center gap-2 min-w-0">
             <button ref={backBtnRef} type="button" onClick={onBack} className={tvChip(false)}>
               <ArrowLeft className="w-4 h-4" />
               <span>Back</span>
@@ -2534,7 +2534,8 @@ export function VideoPlayer({
             </div>
           </div>
 
-          <div data-tv-row="tv-sources">
+          {/* A grid, not a data-tv-row: the remote moves by position in every direction */}
+          <div data-tv-grid="tv-sources">
             <p className="mb-1.5 text-xs font-semibold text-zinc-400 inline-flex items-center gap-1.5">
               Source
               {playerUrl && !iframeLoaded && !playbackError && (
@@ -2561,7 +2562,7 @@ export function VideoPlayer({
           </div>
 
           {tvServerOptions && (
-            <div data-tv-row="tv-servers">
+            <div data-tv-grid="tv-servers">
               <p className="mb-1.5 text-xs font-semibold text-zinc-400">Server</p>
               <div className="grid grid-cols-3 gap-1.5">
                 {tvServerOptions.map((opt) => {
@@ -2582,7 +2583,7 @@ export function VideoPlayer({
             </div>
           )}
 
-          <div data-tv-row="tv-watch-tools" className="flex flex-wrap gap-1.5">
+          <div data-tv-row="tv-watch-tools" data-tv-row-exit="true" className="flex flex-wrap gap-1.5">
             <button type="button" onClick={() => setPlayerReloadKey((k) => k + 1)} className={tvChip(false)}>
               <RotateCcw className="w-3.5 h-3.5" />
               <span>Reload</span>
