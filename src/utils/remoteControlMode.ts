@@ -15,6 +15,9 @@ declare global {
       setWatchMode?: (active: boolean) => void;
       /** Opens the Fire TV app's own menu (updates, reload, ...). */
       openAppMenu?: () => void;
+      /** Checks GitHub for a newer app version and offers Update Now. */
+      checkForUpdates?: () => void;
+      getAppVersion?: () => string;
     };
   }
 }

@@ -157,6 +157,19 @@ class MainActivity : AppCompatActivity() {
             isWatchModeActive = active
         }
 
+        /** Settings page "Check for Updates" button (works with any remote) */
+        @JavascriptInterface
+        fun checkForUpdates() {
+            mainHandler.post {
+                if (!isFinishing && !isDestroyed) {
+                    this@MainActivity.checkForUpdates(manualCheck = true)
+                }
+            }
+        }
+
+        @JavascriptInterface
+        fun getAppVersion(): String = BuildConfig.VERSION_NAME
+
         @JavascriptInterface
         fun openAppMenu() {
             mainHandler.post {

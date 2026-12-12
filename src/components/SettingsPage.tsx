@@ -1,4 +1,4 @@
-import { ArrowLeft, Gamepad2, MousePointer, RotateCcw, Shield, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, Download, Gamepad2, MousePointer, RotateCcw, Shield, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { getEnabledProviders } from '../providers/adapters';
 import type { ProviderId } from '../providers/types';
@@ -124,6 +124,37 @@ export function SettingsPage({ onBack }: SettingsPageProps) {
           </div>
         </div>
       </div>
+
+      {/* App updates (only inside the Fire TV / Android app) */}
+      {typeof window !== 'undefined' && window.MarqueeNative && (
+        <section className="rounded-2xl bg-[#111116] border border-white/8 p-5 sm:p-7 mb-6">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+            <div className="flex items-start gap-3.5">
+              <div className="w-11 h-11 rounded-xl flex items-center justify-center shrink-0 border bg-[#E50914]/15 border-[#E50914]/35 text-[#E50914]">
+                <Download className="w-5 h-5" />
+              </div>
+              <div>
+                <h2 className="font-display text-lg sm:text-xl font-bold text-white">App Updates</h2>
+                <p className="mt-1 text-sm text-zinc-400 leading-relaxed">
+                  {window.MarqueeNative.checkForUpdates
+                    ? `Installed version: v${window.MarqueeNative.getAppVersion?.() ?? '?'}. Checks for a newer version and installs it over this one (your lists and progress are kept).`
+                    : 'This app version updates itself when it starts: close and reopen the app, then choose Update Now in the box that appears.'}
+                </p>
+              </div>
+            </div>
+            {window.MarqueeNative.checkForUpdates && (
+              <button
+                type="button"
+                onClick={() => window.MarqueeNative?.checkForUpdates?.()}
+                className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#E50914] hover:bg-[#F40A17] text-white text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <Download className="w-4 h-4" />
+                <span>Check for Updates</span>
+              </button>
+            )}
+          </div>
+        </section>
+      )}
 
       {/* Remote Control Mode (Button Mode / Mouse Mode) */}
       <section className="rounded-2xl bg-[#111116] border border-white/8 p-5 sm:p-7 mb-6">
