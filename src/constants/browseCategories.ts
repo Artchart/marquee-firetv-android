@@ -1,5 +1,6 @@
 import {
   discoverMedia,
+  fetchKidsMovies,
   fetchMoviesCategory,
   fetchNewReleases,
   fetchPakistaniDramas,
@@ -21,10 +22,19 @@ export interface BrowseCategoryMeta {
   mediaType: MediaType | 'all';
   fixedLanguage?: 'en' | 'hi' | 'ur' | 'pa';
   fixedOriginCountry?: 'PK';
+  kidsOnly?: boolean;
   defaultSort: BrowseSortOption;
 }
 
 export const BROWSE_CATEGORIES: Record<BrowseCategoryId, BrowseCategoryMeta> = {
+  'kids-movies': {
+    id: 'kids-movies',
+    title: 'Kids & Family',
+    subtitle: 'Animated and family movies for kids, popular right now.',
+    mediaType: 'movie',
+    kidsOnly: true,
+    defaultSort: 'popular',
+  },
   'trending-all': {
     id: 'trending-all',
     title: 'Trending Now',
@@ -263,6 +273,13 @@ async function fetchSingleMediaPage(
   }
 ): Promise<PaginatedMediaResult> {
   const { page, sort, genreId } = options;
+
+  if (meta.kidsOnly) {
+    return fetchKidsMovies(sort === 'latest' ? 'latest' : sort === 'top_rated' ? 'top_rated' : 'popular', {
+      page,
+      genreId,
+    });
+  }
 
   if (meta.fixedOriginCountry === 'PK') {
     if (sort === 'trending') {

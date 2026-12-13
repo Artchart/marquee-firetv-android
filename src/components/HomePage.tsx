@@ -5,6 +5,7 @@ import {
   ApiError,
   discoverMedia,
   fetchGenres,
+  fetchKidsMovies,
   fetchMoviesCategory,
   fetchNewReleases,
   fetchPakistaniDramas,
@@ -131,6 +132,7 @@ interface HomeData {
   punjabiPopular: MediaSummary[];
   movieGenres: Genre[];
   tvGenres: Genre[];
+  kidsMovies: MediaSummary[];
 }
 
 export function HomePage({
@@ -210,6 +212,7 @@ export function HomePage({
         hindiTvRes,
         movieGenresList,
         tvGenresList,
+        kidsMoviesRes,
       ] = await Promise.all([
         fetchTrending('all', 'week', 1),
         fetchTrending('movie', 'day', 1),
@@ -253,6 +256,7 @@ export function HomePage({
         }),
         fetchGenres('movie').catch(() => [] as Genre[]),
         fetchGenres('tv').catch(() => [] as Genre[]),
+        fetchKidsMovies('popular', { page: 1 }).catch(() => null),
       ]);
 
       const seenKeys = new Set<string>();
@@ -326,6 +330,9 @@ export function HomePage({
         ),
         movieGenres: movieGenresList,
         tvGenres: tvGenresList,
+        kidsMovies: kidsMoviesRes
+          ? takeUniqueForShelf(kidsMoviesRes.results, seenKeys, 20, true)
+          : [],
       });
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to load catalog.');
@@ -664,6 +671,14 @@ export function HomePage({
           data.topRatedMixed,
           { view: 'browse', category: 'top-rated-all' },
           'Highest-rated films and television series across TMDB'
+        )}
+
+        {renderMediaRow(
+          'kids-movies',
+          'Kids & Family',
+          data.kidsMovies,
+          { view: 'browse', category: 'kids-movies' },
+          'Animated and family movies kids love'
         )}
 
         {/* H. Pakistani Dramas (Dedicated Category Separate from Hindi) */}

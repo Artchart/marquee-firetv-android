@@ -229,6 +229,8 @@ export function getDaysAgoIsoDate(days: number): string {
 export interface DiscoverMediaOptions {
   page?: number;
   genreId?: number | null;
+  /** Genre ids that must all match, e.g. [16, 10751] = Animation and Family. */
+  requiredGenreIds?: number[];
   sortBy?: string;
   originalLanguage?: string | null;
   originCountry?: string | null;
@@ -335,8 +337,12 @@ export async function discoverMedia(
 ): Promise<PaginatedMediaResult> {
   const params = new URLSearchParams();
   params.set('page', String(options.page ?? 1));
-  if (options.genreId) {
-    params.set('with_genres', String(options.genreId));
+  const genreIds = [...(options.requiredGenreIds ?? [])];
+  if (options.genreId && !genreIds.includes(options.genreId)) {
+    genreIds.push(options.genreId);
+  }
+  if (genreIds.length > 0) {
+    params.set('with_genres', genreIds.join(','));
   }
   if (options.sortBy) {
     params.set('sort_by', options.sortBy);
@@ -514,6 +520,34 @@ export async function fetchNewReleases(
     sortBy: mediaType === 'movie' ? 'primary_release_date.desc' : 'first_air_date.desc',
     dateLte: getTodayIsoDate(),
     minVotes,
+  });
+}
+
+/** Animated and family movies: both genres must match, which keeps the row kid-friendly. */
+export const KIDS_MOVIE_GENRE_IDS = [16, 10751];
+
+export async function fetchKidsMovies(
+  sort: 'popular' | 'latest' | 'top_rated',
+  options: { page?: number; genreId?: number | null } = {}
+): Promise<PaginatedMediaResult> {
+  const today = getTodayIsoDate();
+  if (sort === 'latest') {
+    return discoverMedia('movie', {
+      page: options.page ?? 1,
+      genreId: options.genreId,
+      requiredGenreIds: KIDS_MOVIE_GENRE_IDS,
+      sortBy: 'primary_release_date.desc',
+      dateLte: today,
+      minVotes: 15,
+    });
+  }
+  return discoverMedia('movie', {
+    page: options.page ?? 1,
+    genreId: options.genreId,
+    requiredGenreIds: KIDS_MOVIE_GENRE_IDS,
+    sortBy: sort === 'top_rated' ? 'vote_average.desc' : 'popularity.desc',
+    dateLte: today,
+    minVotes: sort === 'top_rated' ? 300 : 20,
   });
 }
 

@@ -174,7 +174,8 @@ export type BrowseCategoryId =
   | 'punjabi-new-movies'
   | 'punjabi-trending-tv'
   | 'punjabi-popular-tv'
-  | 'punjabi-new-tv';
+  | 'punjabi-new-tv'
+  | 'kids-movies';
 
 export type AppRoute =
   | { view: 'home' }
