@@ -162,7 +162,7 @@ function handleApiError(res: Response, err: unknown): void {
 // ---------------------------------------------------------------------------
 
 const ACCESS_HEADER = 'x-marquee-access';
-const ACCESS_LIST_REFRESH_MS = 2 * 60 * 1000;
+const ACCESS_LIST_REFRESH_MS = 60 * 60 * 1000;
 const ACCESS_RECHECK_MIN_MS = 20 * 1000;
 const ACCESS_FAIL_WINDOW_MS = 15 * 60 * 1000;
 const ACCESS_MAX_FAILURES = 10;
