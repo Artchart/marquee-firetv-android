@@ -163,6 +163,7 @@ function handleApiError(res: Response, err: unknown): void {
 
 const ACCESS_HEADER = 'x-marquee-access';
 const ACCESS_LIST_REFRESH_MS = 2 * 60 * 1000;
+const ACCESS_RECHECK_MIN_MS = 20 * 1000;
 const ACCESS_FAIL_WINDOW_MS = 15 * 60 * 1000;
 const ACCESS_MAX_FAILURES = 10;
 
@@ -312,16 +313,30 @@ async function lookupAccessCode(rawCode: unknown): Promise<string | null> {
   }
 
   await ensureAccessListFresh();
-  return accessList.codes.get(code) ?? null;
+  const found = accessList.codes.get(code);
+  if (found) return found;
+
+  // Unknown code: the list may have just been edited, so re-read it now
+  // (at most every 20 seconds) instead of waiting for the regular refresh.
+  if (hasRemoteAccessList() && Date.now() - accessList.lastAttemptAt > ACCESS_RECHECK_MIN_MS) {
+    if (!accessList.loading) {
+      accessList.loading = reloadAccessList().finally(() => {
+        accessList.loading = null;
+      });
+    }
+    await accessList.loading;
+    return accessList.codes.get(code) ?? null;
+  }
+  return null;
 }
 
 function clientAddress(req: Request): string {
   const forwarded = req.headers['x-forwarded-for'];
-  // Google's front end appends the real visitor address last; earlier entries
-  // can be supplied by the visitor and are ignored.
+  // The site sits behind shared Google proxies, so the visitor's own address is
+  // the first entry; later entries are the same for every visitor.
   const list = (Array.isArray(forwarded) ? forwarded.join(',') : forwarded || '').split(',');
-  const last = list[list.length - 1].trim();
-  return last || req.socket.remoteAddress || 'unknown';
+  const first = list[0].trim();
+  return first || req.socket.remoteAddress || 'unknown';
 }
 
 function isAccessThrottled(ip: string): boolean {
@@ -351,8 +366,6 @@ type AccessResult =
 
 async function checkAccess(req: Request, rawCode: unknown): Promise<AccessResult> {
   if (!isAccessControlEnabled()) return { ok: true, name: 'open' };
-  const owner = normalizeAccessCode(envValue('OWNER_ACCESS_CODE'));
-  if (owner && normalizeAccessCode(rawCode) === owner) return { ok: true, name: 'owner' };
   const ip = clientAddress(req);
   if (isAccessThrottled(ip)) {
     return {
