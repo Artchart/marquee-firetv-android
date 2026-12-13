@@ -9,6 +9,7 @@ import type {
   SeasonSummary,
   TVDetailsData,
 } from '../types/media';
+import { accessHeaders, isAccessErrorCode, reportAccessLocked } from './access';
 
 const TMDB_IMAGE_BASE = 'https://image.tmdb.org/t/p';
 
@@ -85,11 +86,14 @@ async function apiGet<T>(
   }
 
   const run = async (): Promise<T> => {
-    const response = await fetch(url, { signal });
+    const response = await fetch(url, { signal, headers: accessHeaders() });
     const payload = await response.json().catch(() => ({}));
 
     if (!response.ok) {
       const code = typeof payload?.code === 'string' ? payload.code : 'REQUEST_FAILED';
+      if (response.status === 401 && isAccessErrorCode(code)) {
+        reportAccessLocked(code);
+      }
       const message =
         typeof payload?.error === 'string'
           ? payload.error

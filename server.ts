@@ -145,6 +145,236 @@ function handleApiError(res: Response, err: unknown): void {
   res.status(500).json({ code: 'INTERNAL_ERROR', error: 'Unexpected server error.' });
 }
 
+// ---------------------------------------------------------------------------
+// Access codes
+//
+// When any of these environment settings are present, every /api/tmdb request
+// must carry a valid code in the "x-marquee-access" header:
+//   OWNER_ACCESS_CODE   your own code; always valid, even if GitHub is down
+//   ACCESS_LIST_GIST    a gist ID (or gist URL) whose file lists friend codes
+//   ACCESS_LIST_REPO    or a file in a repo: "owner/repo/path/to/file.txt"
+//   ACCESS_LIST_TOKEN   GitHub token; needed for a private repo, recommended
+//                       for a gist (avoids GitHub's anonymous rate limit)
+//   ACCESS_CODES        optional fixed list, e.g. "amit 7F3K9P, rahul Q2M8XD"
+// List format: one person per line, "name code" (the last word is the code).
+// Lines starting with # are ignored, so "# amit 7F3K9P" switches amit off.
+// With none of them set, the site stays open (local development).
+// ---------------------------------------------------------------------------
+
+const ACCESS_HEADER = 'x-marquee-access';
+const ACCESS_LIST_REFRESH_MS = 2 * 60 * 1000;
+const ACCESS_FAIL_WINDOW_MS = 15 * 60 * 1000;
+const ACCESS_MAX_FAILURES = 10;
+
+interface AccessListState {
+  codes: Map<string, string>;
+  loadedAt: number;
+  lastAttemptAt: number;
+  loading: Promise<void> | null;
+  everLoaded: boolean;
+}
+
+const accessList: AccessListState = {
+  codes: new Map(),
+  loadedAt: 0,
+  lastAttemptAt: 0,
+  loading: null,
+  everLoaded: false,
+};
+
+const accessFailures = new Map<string, { count: number; firstAt: number }>();
+
+function normalizeAccessCode(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  return raw.replace(/\s+/g, '').toUpperCase().slice(0, 64);
+}
+
+function envValue(name: string): string {
+  return process.env[name]?.trim() || '';
+}
+
+function getAccessGistId(): string {
+  const raw = envValue('ACCESS_LIST_GIST');
+  if (!raw) return '';
+  const match = raw.match(/([0-9a-f]{20,})\/?(?:#.*)?$/i);
+  return match ? match[1] : raw;
+}
+
+function hasRemoteAccessList(): boolean {
+  return Boolean(getAccessGistId() || envValue('ACCESS_LIST_REPO'));
+}
+
+function isAccessControlEnabled(): boolean {
+  return Boolean(
+    envValue('OWNER_ACCESS_CODE') || envValue('ACCESS_CODES') || hasRemoteAccessList()
+  );
+}
+
+function parseAccessList(text: string, into: Map<string, string>): void {
+  for (const rawLine of text.split(/[\r\n,]+/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith('#')) continue;
+    const parts = line.split(/\s+/);
+    const code = normalizeAccessCode(parts[parts.length - 1]);
+    if (code.length < 4) continue;
+    const name = parts.slice(0, -1).join(' ') || 'friend';
+    into.set(code, name);
+  }
+}
+
+async function fetchRemoteAccessListText(): Promise<string> {
+  const token = envValue('ACCESS_LIST_TOKEN');
+  const headers: Record<string, string> = {
+    'User-Agent': 'marquee-access-check',
+    'X-GitHub-Api-Version': '2022-11-28',
+  };
+  if (token) headers.Authorization = `Bearer ${token}`;
+
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8000);
+  try {
+    const gistId = getAccessGistId();
+    if (gistId) {
+      const res = await fetch(`https://api.github.com/gists/${encodeURIComponent(gistId)}`, {
+        headers: { ...headers, Accept: 'application/vnd.github+json' },
+        signal: controller.signal,
+      });
+      if (!res.ok) throw new Error(`GitHub gist returned HTTP ${res.status}`);
+      const gist = (await res.json()) as {
+        files?: Record<string, { content?: string; truncated?: boolean; raw_url?: string }>;
+      };
+      const files = Object.values(gist.files || {});
+      if (files.length === 0) throw new Error('Gist has no files');
+      return files.map((f) => f.content || '').join('\n');
+    }
+
+    const repoFile = envValue('ACCESS_LIST_REPO').replace(/^\/+|\/+$/g, '');
+    const [owner, repo, ...pathParts] = repoFile.split('/');
+    if (!owner || !repo || pathParts.length === 0) {
+      throw new Error('ACCESS_LIST_REPO must look like owner/repo/path/to/file.txt');
+    }
+    const filePath = pathParts.map(encodeURIComponent).join('/');
+    const res = await fetch(
+      `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}/contents/${filePath}`,
+      {
+        headers: { ...headers, Accept: 'application/vnd.github.raw' },
+        signal: controller.signal,
+      }
+    );
+    if (!res.ok) throw new Error(`GitHub repo file returned HTTP ${res.status}`);
+    return await res.text();
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function reloadAccessList(): Promise<void> {
+  accessList.lastAttemptAt = Date.now();
+  try {
+    const codes = new Map<string, string>();
+    parseAccessList(await fetchRemoteAccessListText(), codes);
+    accessList.codes = codes;
+    accessList.loadedAt = Date.now();
+    accessList.everLoaded = true;
+  } catch (err) {
+    // Keep the last good list; GitHub hiccups should not lock everyone out.
+    console.warn('Access list refresh failed:', err instanceof Error ? err.message : err);
+  }
+}
+
+async function ensureAccessListFresh(): Promise<void> {
+  if (!hasRemoteAccessList()) return;
+  const stale = Date.now() - accessList.lastAttemptAt > ACCESS_LIST_REFRESH_MS;
+  if (stale && !accessList.loading) {
+    accessList.loading = reloadAccessList().finally(() => {
+      accessList.loading = null;
+    });
+  }
+  // Wait only for the very first load; afterwards refresh in the background.
+  if (!accessList.everLoaded && accessList.loading) {
+    await accessList.loading;
+  }
+}
+
+async function lookupAccessCode(rawCode: unknown): Promise<string | null> {
+  const code = normalizeAccessCode(rawCode);
+  if (!code) return null;
+
+  const owner = normalizeAccessCode(envValue('OWNER_ACCESS_CODE'));
+  if (owner && code === owner) return 'owner';
+
+  const fixed = envValue('ACCESS_CODES');
+  if (fixed) {
+    const fixedCodes = new Map<string, string>();
+    parseAccessList(fixed, fixedCodes);
+    const name = fixedCodes.get(code);
+    if (name) return name;
+  }
+
+  await ensureAccessListFresh();
+  return accessList.codes.get(code) ?? null;
+}
+
+function clientAddress(req: Request): string {
+  const forwarded = req.headers['x-forwarded-for'];
+  // Google's front end appends the real visitor address last; earlier entries
+  // can be supplied by the visitor and are ignored.
+  const list = (Array.isArray(forwarded) ? forwarded.join(',') : forwarded || '').split(',');
+  const last = list[list.length - 1].trim();
+  return last || req.socket.remoteAddress || 'unknown';
+}
+
+function isAccessThrottled(ip: string): boolean {
+  const entry = accessFailures.get(ip);
+  if (!entry) return false;
+  if (Date.now() - entry.firstAt > ACCESS_FAIL_WINDOW_MS) {
+    accessFailures.delete(ip);
+    return false;
+  }
+  return entry.count >= ACCESS_MAX_FAILURES;
+}
+
+function recordAccessFailure(ip: string): void {
+  const now = Date.now();
+  const entry = accessFailures.get(ip);
+  if (!entry || now - entry.firstAt > ACCESS_FAIL_WINDOW_MS) {
+    if (accessFailures.size > 5000) accessFailures.clear();
+    accessFailures.set(ip, { count: 1, firstAt: now });
+  } else {
+    entry.count += 1;
+  }
+}
+
+type AccessResult =
+  | { ok: true; name: string }
+  | { ok: false; status: number; code: string; error: string };
+
+async function checkAccess(req: Request, rawCode: unknown): Promise<AccessResult> {
+  if (!isAccessControlEnabled()) return { ok: true, name: 'open' };
+  const owner = normalizeAccessCode(envValue('OWNER_ACCESS_CODE'));
+  if (owner && normalizeAccessCode(rawCode) === owner) return { ok: true, name: 'owner' };
+  const ip = clientAddress(req);
+  if (isAccessThrottled(ip)) {
+    return {
+      ok: false,
+      status: 429,
+      code: 'ACCESS_THROTTLED',
+      error: 'Too many wrong codes. Try again in 15 minutes.',
+    };
+  }
+  const code = normalizeAccessCode(rawCode);
+  if (!code) {
+    return { ok: false, status: 401, code: 'ACCESS_REQUIRED', error: 'An access code is required.' };
+  }
+  const name = await lookupAccessCode(code);
+  if (name) {
+    accessFailures.delete(ip);
+    return { ok: true, name };
+  }
+  recordAccessFailure(ip);
+  return { ok: false, status: 401, code: 'ACCESS_DENIED', error: 'This access code is not valid.' };
+}
+
 function parsePositiveInt(raw: unknown, min = 1, max = 999999999): number | null {
   if (typeof raw !== 'string' || !/^\d+$/.test(raw)) return null;
   const num = Number(raw);
@@ -176,7 +406,32 @@ async function startServer(): Promise<void> {
     res.json({
       status: 'ok',
       tmdbConfigured: getTmdbCredential() !== null,
+      accessRequired: isAccessControlEnabled(),
     });
+  });
+
+  // Lets the app ask "is my saved code still good?" and check a newly typed one.
+  app.post('/api/access/check', async (req: Request, res: Response) => {
+    const body = (req.body || {}) as { code?: unknown };
+    const result = await checkAccess(req, body.code ?? req.headers[ACCESS_HEADER]);
+    if (result.ok) {
+      res.json({ ok: true, required: isAccessControlEnabled(), name: result.name });
+    } else {
+      res.status(result.status).json({ ok: false, code: result.code, error: result.error });
+    }
+  });
+
+  app.use('/api/tmdb', async (req: Request, res: Response, next) => {
+    try {
+      const result = await checkAccess(req, req.headers[ACCESS_HEADER]);
+      if (result.ok) {
+        next();
+        return;
+      }
+      res.status(result.status).json({ code: result.code, error: result.error });
+    } catch {
+      res.status(500).json({ code: 'INTERNAL_ERROR', error: 'Access check failed.' });
+    }
   });
 
   app.get('/api/tmdb/trending/:mediaType/:timeWindow', async (req: Request, res: Response) => {
