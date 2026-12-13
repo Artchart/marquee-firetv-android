@@ -173,6 +173,7 @@ interface AccessListState {
   lastAttemptAt: number;
   loading: Promise<void> | null;
   everLoaded: boolean;
+  lastError: string;
 }
 
 const accessList: AccessListState = {
@@ -181,6 +182,7 @@ const accessList: AccessListState = {
   lastAttemptAt: 0,
   loading: null,
   everLoaded: false,
+  lastError: '',
 };
 
 const accessFailures = new Map<string, { count: number; firstAt: number }>();
@@ -225,6 +227,24 @@ function parseAccessList(text: string, into: Map<string, string>): void {
 
 async function fetchRemoteAccessListText(): Promise<string> {
   const token = envValue('ACCESS_LIST_TOKEN');
+  try {
+    return await fetchRemoteAccessListOnce(token);
+  } catch (err) {
+    // A wrong or expired token makes GitHub refuse even a gist anyone with the
+    // ID could read, so try once more without it.
+    if (token && err instanceof Error && err.message.endsWith('HTTP 401')) {
+      try {
+        return await fetchRemoteAccessListOnce('');
+      } catch {
+        // fall through to report the original token problem
+      }
+      throw new Error('GitHub rejected ACCESS_LIST_TOKEN (wrong or expired token)');
+    }
+    throw err;
+  }
+}
+
+async function fetchRemoteAccessListOnce(token: string): Promise<string> {
   const headers: Record<string, string> = {
     'User-Agent': 'marquee-access-check',
     'X-GitHub-Api-Version': '2022-11-28',
@@ -277,7 +297,9 @@ async function reloadAccessList(): Promise<void> {
     accessList.codes = codes;
     accessList.loadedAt = Date.now();
     accessList.everLoaded = true;
+    accessList.lastError = '';
   } catch (err) {
+    accessList.lastError = err instanceof Error ? err.message : String(err);
     // Keep the last good list; GitHub hiccups should not lock everyone out.
     console.warn('Access list refresh failed:', err instanceof Error ? err.message : err);
   }
@@ -415,11 +437,24 @@ async function startServer(): Promise<void> {
   app.disable('x-powered-by');
   app.use(express.json({ limit: '64kb' }));
 
-  app.get('/api/health', (_req: Request, res: Response) => {
+  app.get('/api/health', async (_req: Request, res: Response) => {
+    await ensureAccessListFresh().catch(() => undefined);
     res.json({
       status: 'ok',
       tmdbConfigured: getTmdbCredential() !== null,
       accessRequired: isAccessControlEnabled(),
+      // Settings and list status only: never the codes or the token.
+      access: {
+        ownerCodeSet: Boolean(envValue('OWNER_ACCESS_CODE')),
+        listSource: getAccessGistId() ? 'gist' : envValue('ACCESS_LIST_REPO') ? 'repo' : 'none',
+        tokenSet: Boolean(envValue('ACCESS_LIST_TOKEN')),
+        listLoaded: accessList.everLoaded,
+        listEntries: accessList.codes.size,
+        lastCheckedSecondsAgo: accessList.lastAttemptAt
+          ? Math.round((Date.now() - accessList.lastAttemptAt) / 1000)
+          : null,
+        lastError: accessList.lastError || null,
+      },
     });
   });
 
