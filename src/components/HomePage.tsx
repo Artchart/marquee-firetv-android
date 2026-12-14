@@ -1,6 +1,7 @@
 import { Loader2 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useLoadMoreFocus } from '../hooks/useLoadMoreFocus';
+import { useEndPageRestore, usePageSnapshot } from '../hooks/usePageSnapshot';
 import {
   ApiError,
   discoverMedia,
@@ -117,6 +118,15 @@ function savePersistedDiscoveryState(state: PersistedDiscoveryState): void {
   }
 }
 
+/** What Back restores: the rows and the genre grid with every page loaded (Load More) */
+interface HomeSnapshot {
+  data: HomeData;
+  genreKey: string;
+  genreItems: MediaSummary[];
+  genrePage: number;
+  genreTotalPages: number;
+}
+
 interface HomeData {
   featured: MediaSummary[];
   trendingMixed: MediaSummary[];
@@ -144,8 +154,10 @@ export function HomePage({
   isInWatchlist,
   onToggleWatchlist,
 }: HomePageProps) {
-  const [data, setData] = useState<HomeData | null>(null);
-  const [loading, setLoading] = useState(true);
+  const snapshot = usePageSnapshot<HomeSnapshot>('home');
+  const restored = snapshot.restored;
+  const [data, setData] = useState<HomeData | null>(restored?.data ?? null);
+  const [loading, setLoading] = useState(!restored);
   const [error, setError] = useState<string | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
 
@@ -153,9 +165,11 @@ export function HomePage({
     readPersistedDiscoveryState()
   );
 
-  const [genreItems, setGenreItems] = useState<MediaSummary[]>([]);
-  const [genrePage, setGenrePage] = useState(1);
-  const [genreTotalPages, setGenreTotalPages] = useState(1);
+  const [genreItems, setGenreItems] = useState<MediaSummary[]>(restored?.genreItems ?? []);
+  const [genrePage, setGenrePage] = useState(restored?.genrePage ?? 1);
+  const [genreTotalPages, setGenreTotalPages] = useState(restored?.genreTotalPages ?? 1);
+  // The genre / language the grid's titles are for (they lag behind while a new genre loads)
+  const [genreItemsKey, setGenreItemsKey] = useState(restored?.genreKey ?? '');
   const [genreLoading, setGenreLoading] = useState(false);
   const [genreLoadingMore, setGenreLoadingMore] = useState(false);
   const [genreError, setGenreError] = useState<string | null>(null);
@@ -343,7 +357,9 @@ export function HomePage({
   };
 
   useEffect(() => {
+    if (snapshot.restoring.current) return; // Back: the snapshot already holds it
     loadHome();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const activeGenres = useMemo(() => {
@@ -383,6 +399,7 @@ export function HomePage({
       setGenreLoadMoreError(null);
     }
 
+    const requestKey = `${discoveryState.genreMediaType}|${activeGenreId}|${discoveryState.genreLanguage}`;
     try {
       const res = await discoverMedia(discoveryState.genreMediaType, {
         page: targetPage,
@@ -392,6 +409,7 @@ export function HomePage({
       });
       setGenrePage(res.page);
       setGenreTotalPages(res.totalPages);
+      setGenreItemsKey(requestKey);
       setGenreItems((prev) => {
         if (!append) return res.results;
         const seen = new Set(prev.map((m) => m.id));
@@ -413,11 +431,31 @@ export function HomePage({
     }
   };
 
+  const genreKey = `${discoveryState.genreMediaType}|${activeGenreId}|${discoveryState.genreLanguage}`;
+
   useEffect(() => {
     if (!data || activeGenreId === null) return;
+    // Back: keep the genre grid as it was (with its Load More pages)
+    if (snapshot.restoring.current && restored?.genreKey === genreKey) return;
     loadGenreResults(1, false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [data, discoveryState.genreMediaType, activeGenreId, discoveryState.genreLanguage]);
+
+  useEndPageRestore(snapshot.restoring);
+
+  useEffect(() => {
+    // Only a settled grid of the genre on screen (while a new genre loads, the titles are the old one's)
+    if (!data) return;
+    const settled = genreItemsKey === genreKey;
+    snapshot.save({
+      data,
+      genreKey: settled ? genreKey : '',
+      genreItems: settled ? genreItems : [],
+      genrePage: settled ? genrePage : 1,
+      genreTotalPages: settled ? genreTotalPages : 1,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [data, genreKey, genreItemsKey, genreItems, genrePage, genreTotalPages]);
 
   const genreNamesByType = useMemo(() => {
     const movie: Record<number, string> = {};

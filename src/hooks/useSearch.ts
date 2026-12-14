@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { ApiError, searchMulti } from '../services/tmdb';
 import type { MediaSummary } from '../types/media';
+import { useEndPageRestore, usePageSnapshot } from './usePageSnapshot';
 
 interface UseSearchState {
   results: MediaSummary[];
@@ -16,7 +17,12 @@ interface UseSearchState {
 }
 
 export function useSearch(query: string, debounceMs = 350) {
-  const [state, setState] = useState<UseSearchState>({
+  // Back to the search page: the same results, with every page loaded (Load More)
+  const snapshot = usePageSnapshot<{ query: string; state: UseSearchState }>('search-results');
+  const restored =
+    snapshot.restored && snapshot.restored.query === query.trim() ? snapshot.restored.state : null;
+  if (!restored) snapshot.restoring.current = false;
+  const [state, setState] = useState<UseSearchState>(restored ?? {
     results: [],
     loading: false,
     loadingMore: false,
@@ -36,6 +42,7 @@ export function useSearch(query: string, debounceMs = 350) {
   useEffect(() => {
     const trimmed = query.trim();
     loadingMoreRef.current = false;
+    if (snapshot.restoring.current) return; // Back: the snapshot already holds the results
     if (!trimmed) {
       setState({
         results: [],
@@ -98,6 +105,14 @@ export function useSearch(query: string, debounceMs = 350) {
       controller.abort();
     };
   }, [query, debounceMs]);
+
+  useEndPageRestore(snapshot.restoring);
+
+  useEffect(() => {
+    if (state.loading || state.loadingMore || state.error || !state.hasSearched) return;
+    snapshot.save({ query: query.trim(), state });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state]);
 
   const loadMore = async () => {
     const trimmed = query.trim();

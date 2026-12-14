@@ -114,6 +114,7 @@ export function EpisodeCard({
           <button
             type="button"
             onClick={() => onPlay(episode)}
+            data-tv-focus-key={`episode-${episode.id || episode.episodeNumber}`}
             className="min-h-[40px] px-4 py-2 rounded-lg bg-white/10 hover:bg-[#E50914] text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2 transition-colors duration-150 whitespace-nowrap shrink-0 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
           >
             <Play className="w-3.5 h-3.5 fill-current" />
