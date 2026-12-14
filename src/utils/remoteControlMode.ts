@@ -10,6 +10,8 @@ declare global {
     MarqueeNative?: {
       setIframeFocused?: (focused: boolean) => void;
       setIframeMenuOpen?: (open: boolean) => void;
+      /** A control inside the video player is highlighted (newer app builds). */
+      setIframeControlsActive?: (active: boolean) => void;
       setRemoteControlMode?: (mode: RemoteControlMode) => void;
       /** Full-screen TV player open: Back and Menu are routed to the page. */
       setWatchMode?: (active: boolean) => void;

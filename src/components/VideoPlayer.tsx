@@ -516,15 +516,19 @@ export function VideoPlayer({
       const msg = event.data as Record<string, unknown> | null;
       if (!msg || typeof msg !== 'object' || msg.__mq !== 'ui-state') return;
       const menuOpen = Boolean(msg.menuOpen);
-      iframeControlsActiveRef.current = Boolean(msg.controlsActive);
+      const controlsActive = Boolean(msg.controlsActive);
+      iframeControlsActiveRef.current = controlsActive;
       iframeMenuOpenRef.current = menuOpen;
       window.MarqueeNative?.setIframeMenuOpen?.(menuOpen);
+      window.MarqueeNative?.setIframeControlsActive?.(controlsActive);
     };
     window.addEventListener('message', onUiState);
     return () => {
       window.removeEventListener('message', onUiState);
       iframeMenuOpenRef.current = false;
+      iframeControlsActiveRef.current = false;
       window.MarqueeNative?.setIframeMenuOpen?.(false);
+      window.MarqueeNative?.setIframeControlsActive?.(false);
     };
   }, [selectedProvider.id, playerUrl, playerReloadKey]);
 
@@ -555,6 +559,12 @@ export function VideoPlayer({
   useEffect(() => {
     const handleClosePlayerMenu = () => {
       sendBridgeCommand('close-menu');
+    };
+    // Fire TV app, player's own fullscreen: Back closes the player's menu / clears its highlight
+    const handlePlayerBack = () => {
+      sendBridgeCommand('back');
+      iframeMenuOpenRef.current = false;
+      iframeControlsActiveRef.current = false;
     };
     const handleSyncPlayerFocus = () => {
       if (playbackGate !== 'active') return;
@@ -654,6 +664,7 @@ export function VideoPlayer({
     };
     window.addEventListener('marquee:menu-key', handleMenuKey);
     window.addEventListener('marquee:close-player-menu', handleClosePlayerMenu);
+    window.addEventListener('marquee:player-back', handlePlayerBack);
     window.addEventListener('marquee:sync-player-focus', handleSyncPlayerFocus);
     window.addEventListener('marquee:before-back', handleBeforeBack);
     window.addEventListener('marquee:exit-player-focus', handleNativeExit);
@@ -661,6 +672,7 @@ export function VideoPlayer({
     return () => {
       window.removeEventListener('marquee:menu-key', handleMenuKey);
       window.removeEventListener('marquee:close-player-menu', handleClosePlayerMenu);
+      window.removeEventListener('marquee:player-back', handlePlayerBack);
       window.removeEventListener('marquee:sync-player-focus', handleSyncPlayerFocus);
       window.removeEventListener('marquee:before-back', handleBeforeBack);
       window.removeEventListener('marquee:exit-player-focus', handleNativeExit);

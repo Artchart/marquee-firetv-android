@@ -94,6 +94,10 @@ class MainActivity : AppCompatActivity() {
     @Volatile
     private var isIframeMenuOpen = false
 
+    // A control inside the video player is highlighted (Back clears it before leaving fullscreen)
+    @Volatile
+    private var isIframeControlsActive = false
+
     @Volatile
     private var isMouseModeEnabled = false
 
@@ -150,6 +154,11 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun setIframeMenuOpen(open: Boolean) {
             isIframeMenuOpen = open
+        }
+
+        @JavascriptInterface
+        fun setIframeControlsActive(active: Boolean) {
+            isIframeControlsActive = active
         }
 
         @JavascriptInterface
@@ -984,6 +993,7 @@ class MainActivity : AppCompatActivity() {
         customViewCallback?.onCustomViewHidden()
         customView = null
         customViewCallback = null
+        isIframeControlsActive = false
         webView.requestFocus()
         webView.evaluateJavascript(
             "window.dispatchEvent(new CustomEvent('marquee:sync-player-focus'));",
@@ -1014,6 +1024,16 @@ class MainActivity : AppCompatActivity() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 when {
+                    customView != null && (isIframeControlsActive || isIframeMenuOpen) -> {
+                        // Player's own fullscreen: Back first closes its menu / clears the highlighted
+                        // control (volume, CC...); the next Back leaves fullscreen
+                        isIframeControlsActive = false
+                        isIframeMenuOpen = false
+                        webView.evaluateJavascript(
+                            "window.dispatchEvent(new CustomEvent('marquee:player-back'));",
+                            null
+                        )
+                    }
                     customView != null -> {
                         exitHtmlFullscreen()
                     }
