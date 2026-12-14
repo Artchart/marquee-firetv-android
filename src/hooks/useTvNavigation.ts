@@ -213,6 +213,18 @@ function isTextInputElement(el: Element | null): el is HTMLInputElement | HTMLTe
   return false;
 }
 
+export function openKeyboardFor(el: HTMLInputElement | HTMLTextAreaElement) {
+  try {
+    el.blur();
+    el.focus({ preventScroll: true });
+    const end = el.value.length;
+    if (el.type !== 'number' && el.type !== 'email') el.setSelectionRange?.(end, end);
+  } catch {
+    // some input types do not support a text cursor
+  }
+  window.MarqueeNative?.showKeyboard?.();
+}
+
 function scrollFocusedIntoView(el: HTMLElement) {
   const isHeaderOrBottomNav = Boolean(
     el.closest('header') || el.closest('[data-tv-bottom-nav="true"]')
@@ -738,6 +750,14 @@ export function useTvNavigation({
 
         if (activeEl.getAttribute('aria-disabled') === 'true') {
           e.preventDefault();
+          return;
+        }
+
+        // OK on a search / text box: open the on-screen keyboard. Leave the key to the TV
+        // (its default action shows the keyboard), refocus so Android sees a fresh focus from
+        // the press, and ask the Fire TV app to show it as well.
+        if (isTextInputElement(activeEl)) {
+          openKeyboardFor(activeEl);
           return;
         }
 

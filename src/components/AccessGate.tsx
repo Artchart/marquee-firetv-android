@@ -6,6 +6,7 @@ import {
   getAccessCode,
   setAccessCode,
 } from '../services/access';
+import { openKeyboardFor } from '../hooks/useTvNavigation';
 
 const RECHECK_INTERVAL_MS = 5 * 60 * 1000;
 
@@ -191,9 +192,14 @@ function AccessCodeScreen({
       e.preventDefault();
       e.stopPropagation();
       focusKey(0, 0);
-    } else if (e.key === 'Enter') {
-      e.preventDefault();
+    } else if (e.key === 'Enter' || e.keyCode === 23) {
       e.stopPropagation();
+      // Empty box: OK opens the keyboard (codes with letters); with a code typed, OK unlocks
+      if (!code.trim()) {
+        openKeyboardFor(e.currentTarget);
+        return;
+      }
+      e.preventDefault();
       void submit();
     }
   };

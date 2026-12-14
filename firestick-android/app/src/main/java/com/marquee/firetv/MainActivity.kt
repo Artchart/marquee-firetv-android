@@ -170,6 +170,18 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun getAppVersion(): String = BuildConfig.VERSION_NAME
 
+        /** OK on a search / text box: show the on-screen keyboard, whatever remote is used */
+        @JavascriptInterface
+        fun showKeyboard() {
+            mainHandler.post {
+                if (isFinishing || isDestroyed) return@post
+                if (!webView.hasFocus()) webView.requestFocus()
+                val imm = getSystemService(Context.INPUT_METHOD_SERVICE)
+                    as? android.view.inputmethod.InputMethodManager
+                imm?.showSoftInput(webView, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+            }
+        }
+
         @JavascriptInterface
         fun openAppMenu() {
             mainHandler.post {

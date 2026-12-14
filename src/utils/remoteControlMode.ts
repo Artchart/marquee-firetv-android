@@ -18,6 +18,8 @@ declare global {
       /** Checks GitHub for a newer app version and offers Update Now. */
       checkForUpdates?: () => void;
       getAppVersion?: () => string;
+      /** Shows the TV's on-screen keyboard for the focused text box (app 1.0.17+). */
+      showKeyboard?: () => void;
     };
   }
 }
