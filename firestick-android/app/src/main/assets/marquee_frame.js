@@ -9,10 +9,15 @@
 //   CONTROLS MODE (a player button is highlighted with a red ring)
 //     arrows               move the highlight between the player's own buttons (CC, settings, volume...)
 //     OK                   press it; a menu it opens (CC / quality / settings) gets the highlight
-//     Up / Down on a volume control: volume up / down; Left / Right on the seek bar: skip
+//                          (on its selected option, else its top one)
+//     Up / Down on a volume control: volume up / down
+//     Seek bar: Left / Right move on to the buttons; OK switches to seeking (Left / Right
+//     skip; OK again or Up / Down stop), so the long bar never traps the highlight
+//     Ads: their X / Close / Skip ad buttons can be highlighted and pressed like any control
 //     Up past the top row, or ~15s without a press, returns to VIDEO MODE (other edges stop)
 //   BACK (sent by the Marquee page as cmd 'back' while a control is highlighted)
 //     a player menu is open: close it and highlight the button that opened it
+//     an ad is showing: press its X once (an ad frame over the video is hidden instead)
 //     otherwise: clear the highlight (back to VIDEO MODE)
 //   With nothing highlighted, Back opens Marquee's side menu (handled by the page).
 //
@@ -22,7 +27,7 @@
 // Frames without the video forward keys and commands to their player child frame.
 (() => {
   if (window.__marqueeBridge) return;
-  window.__marqueeBridge = 3;
+  window.__marqueeBridge = 4;
   if (window === window.top) return; // the Marquee page itself handles its own keys
 
   // ---------- no automatic fullscreen ----------
@@ -116,6 +121,12 @@
   // Open player menus (CC / quality / settings), innermost last:
   // { trigger: the control that opened it, before: controls visible before it opened }
   const menuStack = [];
+  let seekAdjust = false; // seek bar highlighted and OK pressed: Left / Right skip
+  let lastRect = null; // where the highlight was, to land nearby if that control disappears
+  let homeTimer = 0;
+  let homeMisses = 0;
+  let adShowing = false;
+  const triedAds = new Set(); // ad close buttons already pressed once (never block Back twice)
 
   // ---------- helpers ----------
   const bigVideo = () => {
@@ -301,6 +312,61 @@
     return true;
   };
 
+  // ---------- ad / pop-up close buttons ----------
+  // Ads put an X over the video, often a plain picture or box that only reacts to a mouse
+  // click. Recognise those by label or class so the remote can reach and press them.
+  const CLOSE_TEXT =
+    /^(x|×|✕|✖|╳|⨯|close|close ad|close ads|close this ad|dismiss|skip ad|skip ads|skip this ad|no thanks)$/i;
+  const CLOSE_HINT = /(^|[\s_-])(close|closer|dismiss|btn-?close|close-?(btn|button|icon|ad|ads))($|[\s_-])/i;
+  const classText = (el) =>
+    typeof el.className === 'string' ? el.className : (el.getAttribute && el.getAttribute('class')) || '';
+  const looksLikeClose = (el) => {
+    const label = (el.getAttribute('aria-label') || el.getAttribute('title') || el.getAttribute('alt') || '').trim();
+    if (label && label.length <= 20 && CLOSE_TEXT.test(label)) return true;
+    if (el.childElementCount <= 1) {
+      const text = (el.textContent || '').trim();
+      if (text && text.length <= 16 && CLOSE_TEXT.test(text)) return true;
+    }
+    return CLOSE_HINT.test((el.id || '') + ' ' + classText(el));
+  };
+  // Really on top at its centre, not covered by something else
+  const isOnTop = (el) => {
+    const r = el.getBoundingClientRect();
+    let hit = null;
+    try {
+      const root = el.getRootNode();
+      hit = (root && root.elementFromPoint ? root : document).elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+    } catch (e) {}
+    if (!hit) return false;
+    if (hit === el || el.contains(hit)) return true;
+    // An X that lets clicks through (pointer-events: none) to its close wrapper
+    for (let n = el.parentElement, i = 0; n && i < 3; n = n.parentElement, i++) if (n === hit) return true;
+    return false;
+  };
+  const adKey = (el) => {
+    const r = el.getBoundingClientRect();
+    return [el.tagName, classText(el), el.getAttribute('aria-label') || '', Math.round(r.left / 20), Math.round(r.top / 20)].join('|');
+  };
+  const closeButtons = () => {
+    const out = [];
+    const walk = (root, depth) => {
+      for (const el of root.querySelectorAll('button,a,div,span,i,img,svg,[role=button]')) {
+        if (!looksLikeClose(el)) continue;
+        const r = el.getBoundingClientRect();
+        if (r.width < 8 || r.height < 8 || r.width > 220 || r.height > 120) continue;
+        if (!isShown(el) || !isOnTop(el)) continue;
+        out.push(el);
+      }
+      if (depth > 4) return;
+      for (const host of root.querySelectorAll('*')) if (host.shadowRoot) walk(host.shadowRoot, depth + 1);
+    };
+    try {
+      walk(document, 0);
+    } catch (e) {}
+    // The innermost match: events sent to it also reach a clickable wrapper
+    return out.filter((el) => !out.some((o) => o !== el && el.contains(o)));
+  };
+
   const candidates = () => {
     const frameArea = innerWidth * innerHeight;
     const list = [];
@@ -322,6 +388,7 @@
       if (!isShown(el)) continue;
       list.push(el);
     }
+    for (const el of closeButtons()) if (!list.includes(el)) list.push(el);
     // Keep the innermost control when one control wraps another
     return list.filter((el) => !list.some((o) => o !== el && el.contains(o)));
   };
@@ -346,22 +413,26 @@
       const cy = r.top + r.height / 2;
       let main;
       let cross;
+      // Sideways distance is to the control's nearest edge, so a long control (the seek bar)
+      // straight above or below counts as in line, not as far away as its middle
+      const offX = Math.max(0, r.left - fx, fx - r.right);
+      const offY = Math.max(0, r.top - fy, fy - r.bottom);
       if (dir === 'down') {
         if (cy <= fy + 4) continue;
         main = Math.max(0, r.top - from.bottom);
-        cross = Math.abs(cx - fx);
+        cross = offX;
       } else if (dir === 'up') {
         if (cy >= fy - 4) continue;
         main = Math.max(0, from.top - r.bottom);
-        cross = Math.abs(cx - fx);
+        cross = offX;
       } else if (dir === 'right') {
         if (cx <= fx + 4) continue;
         main = Math.max(0, r.left - from.right);
-        cross = Math.abs(cy - fy);
+        cross = offY;
       } else {
         if (cx >= fx - 4) continue;
         main = Math.max(0, from.left - r.right);
-        cross = Math.abs(cy - fy);
+        cross = offY;
       }
       const score = main + cross * 2.5;
       if (score < bestScore) {
@@ -375,16 +446,23 @@
   const clearHighlight = () => {
     markOff(current);
     current = null;
+    seekAdjust = false;
     menuStack.length = 0;
     clearTimeout(idleTimer);
     clearInterval(wakeTimer);
+    clearInterval(homeTimer);
     reportUi();
   };
 
   // Tell the Marquee page what Back should do (close a player menu / clear the highlight)
   let lastUi = '';
   const reportUi = () => {
-    const ui = { __mq: 'ui-state', controlsActive: Boolean(current), menuOpen: menuStack.length > 0 };
+    // An ad counts as an open menu, so Back comes here first and closes it
+    const ui = {
+      __mq: 'ui-state',
+      controlsActive: Boolean(current) || adShowing,
+      menuOpen: menuStack.length > 0 || adShowing,
+    };
     const sig = ui.controlsActive + '|' + ui.menuOpen;
     if (sig === lastUi) return;
     lastUi = sig;
@@ -469,7 +547,9 @@
       markOff(current);
       pointerAt(current, ['pointerout', 'mouseout', 'pointerleave', 'mouseleave']);
     }
+    if (current !== el) seekAdjust = false;
     current = el;
+    lastRect = el.getBoundingClientRect();
     markOn(el);
     pointerAt(el, ['pointerover', 'mouseover', 'pointerenter', 'mouseenter', 'pointermove', 'mousemove']);
     try {
@@ -480,7 +560,75 @@
     wakeTimer = setInterval(() => {
       if (current) wake();
     }, 2000);
+    clearInterval(homeTimer);
+    homeMisses = 0;
+    homeTimer = setInterval(keepHighlightVisible, 500);
+    if (isSlider(el) && isSeekSlider(el)) showOsd('OK, then ◀ ▶ to seek');
     reportUi();
+  };
+
+  // The highlighted control vanished (menu closed, list redrawn): put the highlight back on the
+  // button that opened the menu, else on the control nearest to where it was
+  const nearestTo = (rect, list) => {
+    const cx = rect.left + rect.width / 2;
+    const cy = rect.top + rect.height / 2;
+    let best = null;
+    let bestD = Infinity;
+    for (const el of list) {
+      const r = el.getBoundingClientRect();
+      const d = Math.hypot(r.left + r.width / 2 - cx, r.top + r.height / 2 - cy);
+      if (d < bestD) {
+        bestD = d;
+        best = el;
+      }
+    }
+    return best;
+  };
+  const rehome = () => {
+    const list = candidates();
+    const trigger = pruneMenus(list);
+    const target =
+      (trigger && trigger.isConnected && isShown(trigger) ? trigger : null) ||
+      (menuStack.length ? menuScope(menuStack[menuStack.length - 1], list)[0] : null) ||
+      (lastRect ? nearestTo(lastRect, list) : null);
+    if (target) highlight(target);
+    else clearHighlight();
+  };
+  function keepHighlightVisible() {
+    if (!current) return;
+    if (current.isConnected && isShown(current)) {
+      homeMisses = 0;
+      lastRect = current.getBoundingClientRect();
+      return;
+    }
+    // Two misses in a row (1s), so a control that only flickers during an animation keeps it
+    homeMisses += 1;
+    if (homeMisses >= 2) rehome();
+  }
+
+  // Seek bar highlighted, Left / Right: go to the first / last button of the row next to it
+  const rowEnd = (from, dir, list) => {
+    const fr = from.getBoundingClientRect();
+    const fy = fr.top + fr.height / 2;
+    const others = list.filter((el) => el !== from && !(isSlider(el) && isSeekSlider(el)));
+    if (!others.length) return null;
+    const dy = (el) => {
+      const r = el.getBoundingClientRect();
+      return Math.abs(r.top + r.height / 2 - fy);
+    };
+    const nearest = Math.min(...others.map(dy));
+    const row = others.filter((el) => dy(el) <= nearest + 24);
+    row.sort((a, b) => a.getBoundingClientRect().left - b.getBoundingClientRect().left);
+    return dir === 'left' ? row[0] : row[row.length - 1];
+  };
+
+  const MENU_HINT =
+    /setting|caption|subtitle|(^|[\s_-])cc($|[\s_-])|quality|audio|speed|playback|language|track|gear|cog|menu|more|option|server|source/i;
+  const isMenuTrigger = (el) => {
+    const popup = el.getAttribute('aria-haspopup');
+    if (popup && popup !== 'false') return true;
+    if (el.hasAttribute('aria-expanded')) return true;
+    return MENU_HINT.test(describe(el));
   };
 
   const isSlider = (el) =>
@@ -507,7 +655,7 @@
 
   // After pressing a control: if it opened a menu (CC, quality, settings), highlight the active
   // option inside it; if the menu closed (option picked), go back to the button that opened it
-  const followPopup = (pressed, before) => {
+  const followPopup = (pressed, before, onNothing) => {
     const pr = pressed.isConnected && isShown(pressed) ? rectOf(pressed) : centreRect();
     const check = () => {
       if (current !== pressed && current !== null) return true; // the user moved on
@@ -524,6 +672,14 @@
         }
         const isMenu = fresh.length >= 2 && r - l < innerWidth * 0.6;
         let best = isMenu ? fresh.find(isActiveOption) : null;
+        if (!best && isMenu) {
+          // No selected option: start at the top of the menu
+          best = fresh.slice().sort((a, b) => {
+            const ra = rectOf(a);
+            const rb = rectOf(b);
+            return Math.abs(ra.top - rb.top) > 6 ? ra.top - rb.top : ra.left - rb.left;
+          })[0];
+        }
         if (!best) {
           let bestD = Infinity;
           for (const el of fresh) {
@@ -555,7 +711,7 @@
       }
       return false;
     };
-    watchFor(check, 700);
+    watchFor(check, 1000, onNothing);
   };
 
   // Back while a player menu is open: close it (Escape, else press its button again) and put the
@@ -616,7 +772,7 @@
   // Small "Volume 60%" label on the video after a change
   let osdEl = null;
   let osdTimer = 0;
-  const showVolume = (v) => {
+  const showOsd = (text) => {
     if (!document.body) return;
     if (!osdEl) {
       osdEl = document.createElement('div');
@@ -626,13 +782,14 @@
         'background:rgba(0,0,0,.75);color:#fff;font:600 18px/1.2 system-ui,sans-serif;pointer-events:none;';
     }
     if (!osdEl.isConnected) document.body.appendChild(osdEl);
-    osdEl.textContent = v.muted || v.volume === 0 ? 'Muted' : `Volume ${Math.round(v.volume * 100)}%`;
+    osdEl.textContent = text;
     osdEl.style.display = 'block';
     clearTimeout(osdTimer);
     osdTimer = setTimeout(() => {
       if (osdEl) osdEl.style.display = 'none';
-    }, 1500);
+    }, 1800);
   };
+  const showVolume = (v) => showOsd(v.muted || v.volume === 0 ? 'Muted' : `Volume ${Math.round(v.volume * 100)}%`);
 
   // Players with their own volume slider: move it too, so it matches the real volume
   const syncVolumeSliderInputs = (level) => {
@@ -665,6 +822,69 @@
     setVideoVolume(v, Math.max(0, Math.min(1, Math.round((base + 0.1 * sign) * 10) / 10)));
   };
 
+  // ---------- ads ----------
+  // Frames sitting on top of the video (ad layers). The player's own frame is never one.
+  const adFrames = () => {
+    const v = bigVideo();
+    const player = v ? null : playerChildFrame();
+    const base = v || player;
+    if (!base) return [];
+    const b = base.getBoundingClientRect();
+    const out = [];
+    for (const f of document.querySelectorAll('iframe')) {
+      if (f === player) continue;
+      const r = f.getBoundingClientRect();
+      if (r.width < 40 || r.height < 40) continue;
+      const ix = Math.max(0, Math.min(r.right, b.right) - Math.max(r.left, b.left));
+      const iy = Math.max(0, Math.min(r.bottom, b.bottom) - Math.max(r.top, b.top));
+      if (ix * iy < r.width * r.height * 0.5) continue;
+      if (!isShown(f)) continue;
+      if (document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) !== f) continue;
+      out.push(f);
+    }
+    return out;
+  };
+  const freshCloseButtons = () => closeButtons().filter((el) => !triedAds.has(adKey(el)));
+
+  const checkAds = (force) => {
+    const now = freshCloseButtons().length > 0 || adFrames().length > 0;
+    if (now === adShowing && !(now && force)) return;
+    adShowing = now;
+    lastUi = ''; // tell the page again, it may have assumed Back already handled it
+    reportUi();
+  };
+
+  // Back with an ad showing: press its X once; an ad frame over the video is hidden instead
+  const closeAd = () => {
+    const btn = freshCloseButtons()[0];
+    if (btn) {
+      triedAds.add(adKey(btn));
+      press(btn);
+    } else {
+      const frames = adFrames();
+      if (!frames.length) return false;
+      for (const fr of frames) fr.style.setProperty('display', 'none', 'important');
+    }
+    setTimeout(() => {
+      if (current && (!current.isConnected || !isShown(current))) rehome();
+      checkAds(false);
+    }, 450);
+    return true;
+  };
+
+  // Commands for frames inside this one (the player, or an ad layer with its own X)
+  const postToChildren = (data) => {
+    for (const fr of document.querySelectorAll('iframe')) {
+      const r = fr.getBoundingClientRect();
+      if (r.width < 40 || r.height < 40 || !fr.contentWindow) continue;
+      try {
+        fr.contentWindow.postMessage(data, '*');
+      } catch (e) {}
+    }
+  };
+
+  setInterval(() => checkAds(true), 1500);
+
   // ---------- commands from the Marquee page ----------
   // 'seek-to' (Resume / Restart) waits until the video can seek, for up to 20s
   let pendingSeekTo = null;
@@ -690,8 +910,11 @@
   const runCommand = (cmd) => {
     // Back: close the open player menu, else clear the highlight
     if (cmd.action === 'back' || cmd.action === 'close-menu') {
-      if (menuStack.length || (cmd.action === 'back' && current)) goBack();
-      else if (!bigVideo()) postToChild(cmd);
+      if (menuStack.length) goBack();
+      else if (closeAd()) {
+        // an ad was closed
+      } else if (cmd.action === 'back' && current) goBack();
+      else postToChildren(cmd);
       return;
     }
     if (cmd.action === 'seek-to') {
@@ -792,10 +1015,23 @@
       wake();
       if (name === 'ok') {
         if (repeat) return true;
+        // Seek bar: OK switches seeking on / off (pressing it would jump to the bar's middle)
+        if (isSlider(current) && isSeekSlider(current)) {
+          seekAdjust = !seekAdjust;
+          showOsd(seekAdjust ? '◀ ▶ seek · OK when done' : 'Seeking off');
+          return true;
+        }
         const pressed = current;
         const before = new Set(candidates());
         press(pressed);
-        followPopup(pressed, before);
+        followPopup(pressed, before, () => {
+          // A menu button whose first press only woke the player's controls: press once more
+          if (!pressed.isConnected || !isShown(pressed) || current !== pressed) return;
+          if (!isMenuTrigger(pressed) || pressed.getAttribute('aria-expanded') === 'true') return;
+          const again = new Set(candidates());
+          press(pressed);
+          followPopup(pressed, again);
+        });
         return true;
       }
       // Volume control highlighted: Up / Down change the volume (Left / Right keep moving)
@@ -803,10 +1039,18 @@
         stepVideoVolume(v, name === 'up' ? 1 : -1);
         return true;
       }
-      // Seek bar highlighted: Left / Right skip
-      if ((name === 'left' || name === 'right') && isSlider(current) && isSeekSlider(current)) {
-        if (v && hasMedia(v)) seekKey(v, name === 'left' ? -1 : 1, repeat);
-        return true;
+      // Seek bar highlighted: Left / Right skip while seeking (after OK), else move to the buttons
+      if (isSlider(current) && isSeekSlider(current)) {
+        if (name === 'left' || name === 'right') {
+          if (seekAdjust) {
+            if (v && hasMedia(v)) seekKey(v, name === 'left' ? -1 : 1, repeat);
+            return true;
+          }
+          const next = rowEnd(current, name, candidates());
+          if (next) highlight(next);
+          return true;
+        }
+        seekAdjust = false; // Up / Down: stop seeking and move on
       }
       const list = candidates();
       pruneMenus(list);
@@ -839,7 +1083,14 @@
     wake();
     const tryHighlight = () => {
       if (current) return true;
-      const next = findNext(centreRect(), name, candidates());
+      // An ad's X first, so it can be closed straight away
+      let next = freshCloseButtons()[0] || null;
+      if (!next) {
+        // Land on the buttons, not the long seek bar (it is one more press away)
+        const list = candidates();
+        const buttons = list.filter((el) => !(isSlider(el) && isSeekSlider(el)));
+        next = findNext(centreRect(), name, buttons) || findNext(centreRect(), name, list);
+      }
       if (next) highlight(next);
       return Boolean(next);
     };
