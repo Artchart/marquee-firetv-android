@@ -110,6 +110,28 @@ export function parseUrlToRoute(pathname: string, search: string): AppRoute {
 
 export type NavDirection = 'push' | 'replace' | 'pop';
 
+// How the page now showing was reached, and where each page was scrolled when it was left, so
+// Back can put a page back exactly as it was (see usePageSnapshot)
+let lastNavDirection: NavDirection = 'replace';
+let currentUrl = typeof window === 'undefined' ? '/' : `${window.location.pathname}${window.location.search}`;
+const scrollPositions = new Map<string, number>();
+
+/** True while the page showing was reached with Back */
+export function wasReachedByBack(): boolean {
+  return lastNavDirection === 'pop';
+}
+
+/** Where a page was scrolled when it was last left (Back restores it) */
+export function getSavedScrollPosition(url: string): number | null {
+  return scrollPositions.get(url) ?? null;
+}
+
+function rememberLeavingPage(nextUrl: string, direction: NavDirection) {
+  scrollPositions.set(currentUrl, window.scrollY);
+  currentUrl = nextUrl;
+  lastNavDirection = direction;
+}
+
 export function useRouter() {
   const [routeState, setRouteState] = useState<{ route: AppRoute; navDirection: NavDirection }>(() => ({
     route: parseUrlToRoute(window.location.pathname, window.location.search),
@@ -118,6 +140,7 @@ export function useRouter() {
 
   useEffect(() => {
     const onPopState = () => {
+      rememberLeavingPage(`${window.location.pathname}${window.location.search}`, 'pop');
       setRouteState({
         route: parseUrlToRoute(window.location.pathname, window.location.search),
         navDirection: 'pop',
@@ -129,8 +152,9 @@ export function useRouter() {
 
   const navigate = useCallback((nextRoute: AppRoute, options?: { replace?: boolean; preserveScroll?: boolean }) => {
     const targetUrl = routeToUrl(nextRoute);
-    const currentUrl = `${window.location.pathname}${window.location.search}`;
-    if (targetUrl !== currentUrl) {
+    const locationUrl = `${window.location.pathname}${window.location.search}`;
+    rememberLeavingPage(targetUrl, options?.replace ? 'replace' : 'push');
+    if (targetUrl !== locationUrl) {
       if (options?.replace) {
         window.history.replaceState(null, '', targetUrl);
       } else {

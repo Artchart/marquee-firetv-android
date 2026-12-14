@@ -1,5 +1,6 @@
 import { ArrowLeft, Bookmark, Check, Play, ShieldAlert, ShieldCheck, Tv } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEndPageRestore, usePageSnapshot } from '../hooks/usePageSnapshot';
 import {
   ApiError,
   fetchSeasonDetails,
@@ -58,13 +59,24 @@ export function TVDetails({
   watchProgress,
   getEpisodeProgress,
 }: TVDetailsProps) {
-  const [show, setShow] = useState<TVDetailsData | null>(null);
-  const [loading, setLoading] = useState(true);
+  // Back to this page (e.g. from the player): show it straight away, on the same season
+  const snapshot = usePageSnapshot<{
+    show: TVDetailsData;
+    selectedSeason: number;
+    seasonData: SeasonDetailsData | null;
+  }>(`tv-${tvId}`);
+  const restored = snapshot.restored;
+  const [show, setShow] = useState<TVDetailsData | null>(restored?.show ?? null);
+  const [loading, setLoading] = useState(!restored);
   const [error, setError] = useState<string | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
 
-  const [selectedSeason, setSelectedSeason] = useState<number>(initialSeason ?? 1);
-  const [seasonData, setSeasonData] = useState<SeasonDetailsData | null>(null);
+  const [selectedSeason, setSelectedSeason] = useState<number>(
+    restored?.selectedSeason ?? initialSeason ?? 1
+  );
+  const [seasonData, setSeasonData] = useState<SeasonDetailsData | null>(
+    restored?.seasonData ?? null
+  );
   const [seasonLoading, setSeasonLoading] = useState(false);
   const [seasonError, setSeasonError] = useState<string | null>(null);
   const [seasonRetryTick, setSeasonRetryTick] = useState(0);
@@ -105,6 +117,12 @@ export function TVDetails({
   };
 
   useEffect(() => {
+    if (snapshot.restoring.current) {
+      if (restored?.seasonData) {
+        seasonCacheRef.current.set(`${restored.show.id}-${restored.selectedSeason}`, restored.seasonData);
+      }
+      return;
+    }
     seasonCacheRef.current.clear();
     setSeasonData(null);
     loadShow();
@@ -144,6 +162,15 @@ export function TVDetails({
       active = false;
     };
   }, [show, selectedSeason, seasonRetryTick]);
+
+  useEndPageRestore(snapshot.restoring);
+
+  useEffect(() => {
+    if (!show) return;
+    const forSeason = seasonData && seasonCacheRef.current.get(`${show.id}-${selectedSeason}`) === seasonData;
+    snapshot.save({ show, selectedSeason, seasonData: forSeason ? seasonData : null });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [show, selectedSeason, seasonData]);
 
   const primaryPlayTarget = useMemo(() => {
     if (!show) return { season: 1, episode: 1 };

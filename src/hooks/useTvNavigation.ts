@@ -692,7 +692,8 @@ export function useTvNavigation({
     let settled = false;
     const observer = new MutationObserver(() => {
       if (settled) return;
-      if (tryFocusTarget(!savedKey || performance.now() - routeStartedAt >= 950)) {
+      // Back: wait longer for the title it was on (a page reloading its data), then give up
+      if (tryFocusTarget(!savedKey || performance.now() - routeStartedAt >= 4000)) {
         settled = true;
         observer.disconnect();
       }
@@ -713,18 +714,24 @@ export function useTvNavigation({
         }
       }, 360),
       window.setTimeout(() => {
-        if (!settled && tryFocusTarget(true)) {
+        if (!settled && tryFocusTarget(!savedKey)) {
           settled = true;
           observer.disconnect();
         }
       }, 950),
+      window.setTimeout(() => {
+        if (!settled && tryFocusTarget(!savedKey)) {
+          settled = true;
+          observer.disconnect();
+        }
+      }, 2500),
       window.setTimeout(() => {
         if (!settled) {
           tryFocusTarget(true);
           settled = true;
           observer.disconnect();
         }
-      }, 2500),
+      }, savedKey ? 4000 : 2600),
     ];
 
     return () => {

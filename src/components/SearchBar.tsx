@@ -2,6 +2,7 @@ import { Loader2, Search as SearchIcon, X } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { formatLanguageName } from '../constants/languages';
 import { useLoadMoreFocus } from '../hooks/useLoadMoreFocus';
+import { useEndPageRestore, usePageSnapshot } from '../hooks/usePageSnapshot';
 import { useSearch } from '../hooks/useSearch';
 import { fetchGenres } from '../services/tmdb';
 import type { Genre, MediaSummary, MediaType } from '../types/media';
@@ -29,11 +30,22 @@ export function SearchBar({
   onToggleWatchlist,
 }: SearchBarProps) {
   const inputRef = useRef<HTMLInputElement>(null);
-  const [typeFilter, setTypeFilter] = useState<SearchTypeFilter>('all');
-  const [langFilter, setLangFilter] = useState<SearchLangFilter>('all');
-  const [genreFilter, setGenreFilter] = useState<number | null>(null);
-  const [movieGenres, setMovieGenres] = useState<Genre[]>([]);
-  const [tvGenres, setTvGenres] = useState<Genre[]>([]);
+  // Back to the search page: the same filters (the results come back in useSearch)
+  const snapshot = usePageSnapshot<{
+    query: string;
+    typeFilter: SearchTypeFilter;
+    langFilter: SearchLangFilter;
+    genreFilter: number | null;
+    movieGenres: Genre[];
+    tvGenres: Genre[];
+  }>('search-filters');
+  const restored = snapshot.restored?.query === query.trim() ? snapshot.restored : null;
+  if (!restored) snapshot.restoring.current = false;
+  const [typeFilter, setTypeFilter] = useState<SearchTypeFilter>(restored?.typeFilter ?? 'all');
+  const [langFilter, setLangFilter] = useState<SearchLangFilter>(restored?.langFilter ?? 'all');
+  const [genreFilter, setGenreFilter] = useState<number | null>(restored?.genreFilter ?? null);
+  const [movieGenres, setMovieGenres] = useState<Genre[]>(restored?.movieGenres ?? []);
+  const [tvGenres, setTvGenres] = useState<Genre[]>(restored?.tvGenres ?? []);
 
   const {
     results,
@@ -59,6 +71,8 @@ export function SearchBar({
   });
 
   useEffect(() => {
+    // Back: the remote goes back to the title it was on, not the search box
+    if (snapshot.restoring.current) return;
     inputRef.current?.focus();
     Promise.all([
       fetchGenres('movie').catch(() => [] as Genre[]),
@@ -98,6 +112,13 @@ export function SearchBar({
       setGenreFilter(null);
     }
   }, [availableGenres, genreFilter]);
+
+  useEndPageRestore(snapshot.restoring);
+
+  useEffect(() => {
+    snapshot.save({ query: query.trim(), typeFilter, langFilter, genreFilter, movieGenres, tvGenres });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [query, typeFilter, langFilter, genreFilter, movieGenres, tvGenres]);
 
   const filteredResults = useMemo(() => {
     return results.filter((item) => {

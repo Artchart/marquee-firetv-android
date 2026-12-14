@@ -10,6 +10,7 @@ import { ApiError, fetchGenres, mediaIdentityKey } from '../services/tmdb';
 import type { BrowseCategoryId, Genre, MediaSummary, MediaType } from '../types/media';
 import { EmptyState, ErrorNotice, GridSkeleton, TmdbSetupNotice } from './FeedbackStates';
 import { MovieCard } from './MovieCard';
+import { useEndPageRestore, usePageSnapshot } from '../hooks/usePageSnapshot';
 
 interface BrowseCategoryPageProps {
   category: BrowseCategoryId;
@@ -19,6 +20,20 @@ interface BrowseCategoryPageProps {
   onPlayMedia: (item: MediaSummary) => void;
   isInWatchlist: (id: number, type: MediaType) => boolean;
   onToggleWatchlist: (item: MediaSummary) => void;
+}
+
+/** What Back restores: the filters and every page of titles loaded (Load More) */
+interface BrowseSnapshot {
+  mediaFilter: MediaType | 'all';
+  sortBy: BrowseSortOption;
+  language: 'all' | 'en' | 'hi';
+  genres: Genre[];
+  selectedGenre: number | null;
+  filterText: string;
+  items: MediaSummary[];
+  page: number;
+  totalPages: number;
+  totalResults: number;
 }
 
 export function BrowseCategoryPage({
@@ -32,20 +47,29 @@ export function BrowseCategoryPage({
 }: BrowseCategoryPageProps) {
   const meta = BROWSE_CATEGORIES[category];
 
-  const [mediaFilter, setMediaFilter] = useState<MediaType | 'all'>(meta.mediaType);
-  const [sortBy, setSortBy] = useState<BrowseSortOption>(meta.defaultSort);
-  const [language, setLanguage] = useState<'all' | 'en' | 'hi'>(
-    meta.fixedLanguage === 'en' || meta.fixedLanguage === 'hi' ? meta.fixedLanguage : 'all'
-  );
-  const [genres, setGenres] = useState<Genre[]>([]);
-  const [selectedGenre, setSelectedGenre] = useState<number | null>(null);
-  const [filterText, setFilterText] = useState('');
+  const snapshot = usePageSnapshot<BrowseSnapshot>(`browse-${category}`);
+  const restored = snapshot.restored;
 
-  const [items, setItems] = useState<MediaSummary[]>([]);
-  const [page, setPage] = useState(1);
-  const [totalPages, setTotalPages] = useState(1);
-  const [totalResults, setTotalResults] = useState(0);
-  const [loading, setLoading] = useState(true);
+  const [mediaFilter, setMediaFilter] = useState<MediaType | 'all'>(
+    restored?.mediaFilter ?? meta.mediaType
+  );
+  const [sortBy, setSortBy] = useState<BrowseSortOption>(restored?.sortBy ?? meta.defaultSort);
+  const [language, setLanguage] = useState<'all' | 'en' | 'hi'>(
+    restored?.language ??
+      (meta.fixedLanguage === 'en' || meta.fixedLanguage === 'hi' ? meta.fixedLanguage : 'all')
+  );
+  const [genres, setGenres] = useState<Genre[]>(restored?.genres ?? []);
+  const [selectedGenre, setSelectedGenre] = useState<number | null>(restored?.selectedGenre ?? null);
+  const [filterText, setFilterText] = useState(restored?.filterText ?? '');
+
+  const [items, setItems] = useState<MediaSummary[]>(restored?.items ?? []);
+  const [page, setPage] = useState(restored?.page ?? 1);
+  const [totalPages, setTotalPages] = useState(restored?.totalPages ?? 1);
+  const [totalResults, setTotalResults] = useState(restored?.totalResults ?? 0);
+  const filterKey = `${category}|${mediaFilter}|${sortBy}|${language}|${selectedGenre}`;
+  // The filters the titles on screen are for (they lag behind while new filters load)
+  const [itemsKey, setItemsKey] = useState(restored ? filterKey : '');
+  const [loading, setLoading] = useState(!restored);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
@@ -64,6 +88,7 @@ export function BrowseCategoryPage({
   });
 
   useEffect(() => {
+    if (snapshot.restoring.current) return; // Back: keep the filters as they were
     setMediaFilter(meta.mediaType);
     setSortBy(meta.defaultSort);
     setLanguage(
@@ -74,6 +99,7 @@ export function BrowseCategoryPage({
   }, [category, meta.defaultSort, meta.fixedLanguage, meta.mediaType]);
 
   useEffect(() => {
+    if (snapshot.restoring.current) return; // Back: the snapshot holds the genres
     if (mediaFilter === 'all') {
       setGenres([]);
       setSelectedGenre(null);
@@ -107,6 +133,7 @@ export function BrowseCategoryPage({
       setErrorCode(null);
     }
 
+    const requestKey = filterKey;
     try {
       const data = await fetchBrowseCategoryPage(category, {
         page: targetPage,
@@ -119,6 +146,7 @@ export function BrowseCategoryPage({
       setPage(data.page);
       setTotalPages(data.totalPages);
       setTotalResults(data.totalResults);
+      setItemsKey(requestKey);
       setItems((prev) => {
         if (!append) return data.results;
         const seen = new Set(prev.map(mediaIdentityKey));
@@ -142,9 +170,29 @@ export function BrowseCategoryPage({
   };
 
   useEffect(() => {
+    if (snapshot.restoring.current) return; // Back: the snapshot already holds the titles
     loadPage(1, false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [category, mediaFilter, sortBy, language, selectedGenre]);
+
+  useEndPageRestore(snapshot.restoring);
+
+  useEffect(() => {
+    if (itemsKey !== filterKey) return; // new filters still loading
+    snapshot.save({
+      mediaFilter,
+      sortBy,
+      language,
+      genres,
+      selectedGenre,
+      filterText,
+      items,
+      page,
+      totalPages,
+      totalResults,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [itemsKey, filterKey, genres, filterText, items, page, totalPages, totalResults]);
 
   const filteredItems = useMemo(() => {
     const q = filterText.trim().toLowerCase();
