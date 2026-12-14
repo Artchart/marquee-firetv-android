@@ -53,7 +53,9 @@ export function ContentRow({
         : 'bg-white/8 hover:bg-white/15 border-white/10 text-zinc-200 hover:text-white focus-visible:ring-[#E50914]';
 
   return (
-    <section className={`tv-content-row relative group/row py-4 sm:py-5 ${className}`.trim()}>
+    // data-tv-row-section / data-tv-row-header: the TV remote stops on the header's buttons
+    // (View All) when moving Up / Down between rows
+    <section data-tv-row-section="true" className={`tv-content-row relative group/row py-4 sm:py-5 ${className}`.trim()}>
       <div className="tv-row-container max-w-[1440px] mx-auto px-4 sm:px-6 lg:px-10">
         <div
           className={`tv-row-header flex justify-between gap-3 mb-3.5 ${
@@ -72,7 +74,10 @@ export function ContentRow({
             {subtitle && <p className="tv-row-subtitle text-xs sm:text-sm text-zinc-400 mt-0.5 truncate">{subtitle}</p>}
           </div>
           {(headerControls || (actionLabel && onAction)) && (
-            <div className="flex flex-wrap items-center justify-between md:justify-end gap-2 shrink-0">
+            <div
+              data-tv-row-header="true"
+              className="flex flex-wrap items-center justify-between md:justify-end gap-2 shrink-0"
+            >
               {headerControls}
               {actionLabel && onAction && (
                 <button
