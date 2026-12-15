@@ -445,6 +445,56 @@ export async function fetchPunjabiMedia(
   });
 }
 
+export type HindiMediaCategory = 'trending' | 'new' | 'popular';
+
+/**
+ * Hindi-language films or series. Trending: Hindi titles in this week's global trending, then
+ * the most popular recent ones (films of the last year, series on air in the last two years).
+ */
+export async function fetchHindiMedia(
+  mediaType: MediaType,
+  category: HindiMediaCategory,
+  options: { page?: number; genreId?: number | null } = {}
+): Promise<PaginatedMediaResult> {
+  const page = options.page ?? 1;
+  const today = getTodayIsoDate();
+
+  if (category === 'trending') {
+    const [discoverRes, globalTrendingRes] = await Promise.all([
+      discoverMedia(mediaType, {
+        page,
+        genreId: options.genreId,
+        originalLanguage: 'hi',
+        sortBy: 'popularity.desc',
+        dateLte: today,
+        ...(mediaType === 'movie'
+          ? { dateGte: getDaysAgoIsoDate(365) }
+          : { airDateGte: getDaysAgoIsoDate(730), airDateLte: today }),
+      }),
+      page === 1 ? fetchTrending(mediaType, 'week', 1).catch(() => null) : Promise.resolve(null),
+    ]);
+    const trendingHindi = (globalTrendingRes?.results ?? []).filter(
+      (item) =>
+        item.mediaType === mediaType &&
+        item.originalLanguage === 'hi' &&
+        (!options.genreId || !item.genreIds || item.genreIds.includes(options.genreId))
+    );
+    return { ...discoverRes, results: deduplicateMedia([...trendingHindi, ...discoverRes.results]) };
+  }
+
+  if (category === 'new') {
+    return fetchNewReleases(mediaType, { page, genreId: options.genreId, originalLanguage: 'hi' });
+  }
+
+  return discoverMedia(mediaType, {
+    page,
+    genreId: options.genreId,
+    originalLanguage: 'hi',
+    sortBy: 'popularity.desc',
+    dateLte: today,
+  });
+}
+
 export type PakistaniDramaCategory = 'trending' | 'new' | 'popular';
 
 export async function fetchPakistaniDramas(
