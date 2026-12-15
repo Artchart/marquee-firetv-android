@@ -164,8 +164,13 @@ function handleApiError(res: Response, err: unknown): void {
 const ACCESS_HEADER = 'x-marquee-access';
 const ACCESS_LIST_REFRESH_MS = 60 * 60 * 1000;
 const ACCESS_RECHECK_MIN_MS = 20 * 1000;
-const ACCESS_FAIL_WINDOW_MS = 15 * 60 * 1000;
+// Guessing protection: 10 *different* wrong codes from one address means a 30-second pause
+// (each further different wrong code, another 30 seconds). The same wrong code sent again (an
+// old code saved on a device, sent with every request the app makes) counts only once, so it
+// can't lock anyone out. A right code clears the count; so do 10 minutes without a wrong one.
 const ACCESS_MAX_FAILURES = 10;
+const ACCESS_PAUSE_MS = 30 * 1000;
+const ACCESS_FAIL_FORGET_MS = 10 * 60 * 1000;
 
 interface AccessListState {
   codes: Map<string, string>;
@@ -185,7 +190,7 @@ const accessList: AccessListState = {
   lastError: '',
 };
 
-const accessFailures = new Map<string, { count: number; firstAt: number }>();
+const accessFailures = new Map<string, { codes: Set<string>; lastAt: number }>();
 
 function normalizeAccessCode(raw: unknown): string {
   if (typeof raw !== 'string') return '';
@@ -361,25 +366,34 @@ function clientAddress(req: Request): string {
   return first || req.socket.remoteAddress || 'unknown';
 }
 
-function isAccessThrottled(ip: string): boolean {
+/** Seconds left of the pause after too many different wrong codes (0: no pause) */
+function accessPauseSeconds(ip: string): number {
   const entry = accessFailures.get(ip);
-  if (!entry) return false;
-  if (Date.now() - entry.firstAt > ACCESS_FAIL_WINDOW_MS) {
+  if (!entry) return 0;
+  if (Date.now() - entry.lastAt > ACCESS_FAIL_FORGET_MS) {
     accessFailures.delete(ip);
-    return false;
+    return 0;
   }
-  return entry.count >= ACCESS_MAX_FAILURES;
+  if (entry.codes.size < ACCESS_MAX_FAILURES) return 0;
+  const left = entry.lastAt + ACCESS_PAUSE_MS - Date.now();
+  return left > 0 ? Math.ceil(left / 1000) : 0;
 }
 
-function recordAccessFailure(ip: string): void {
+function recordAccessFailure(ip: string, code: string): void {
   const now = Date.now();
-  const entry = accessFailures.get(ip);
-  if (!entry || now - entry.firstAt > ACCESS_FAIL_WINDOW_MS) {
+  let entry = accessFailures.get(ip);
+  if (!entry || now - entry.lastAt > ACCESS_FAIL_FORGET_MS) {
     if (accessFailures.size > 5000) accessFailures.clear();
-    accessFailures.set(ip, { count: 1, firstAt: now });
-  } else {
-    entry.count += 1;
+    entry = { codes: new Set(), lastAt: now };
+    accessFailures.set(ip, entry);
   }
+  if (entry.codes.has(code)) return; // the same wrong code again: already counted
+  if (entry.codes.size >= 200) {
+    // Bounded memory: keep enough to stay over the limit
+    entry.codes = new Set(Array.from(entry.codes).slice(-ACCESS_MAX_FAILURES));
+  }
+  entry.codes.add(code);
+  entry.lastAt = now;
 }
 
 type AccessResult =
@@ -389,12 +403,14 @@ type AccessResult =
 async function checkAccess(req: Request, rawCode: unknown): Promise<AccessResult> {
   if (!isAccessControlEnabled()) return { ok: true, name: 'open' };
   const ip = clientAddress(req);
-  if (isAccessThrottled(ip)) {
+  // During the short pause codes are not looked at, so guessing gets nowhere
+  const pause = accessPauseSeconds(ip);
+  if (pause > 0) {
     return {
       ok: false,
       status: 429,
       code: 'ACCESS_THROTTLED',
-      error: 'Too many wrong codes. Try again in 15 minutes.',
+      error: `Too many wrong codes. Try again in ${pause} seconds.`,
     };
   }
   const code = normalizeAccessCode(rawCode);
@@ -406,7 +422,7 @@ async function checkAccess(req: Request, rawCode: unknown): Promise<AccessResult
     accessFailures.delete(ip);
     return { ok: true, name };
   }
-  recordAccessFailure(ip);
+  recordAccessFailure(ip, code);
   return { ok: false, status: 401, code: 'ACCESS_DENIED', error: 'This access code is not valid.' };
 }
 
