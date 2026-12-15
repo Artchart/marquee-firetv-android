@@ -1,5 +1,6 @@
 import { Loader2 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { fetchBrowseCategoryPage } from '../constants/browseCategories';
 import { useLoadMoreFocus } from '../hooks/useLoadMoreFocus';
 import { useEndPageRestore, usePageSnapshot } from '../hooks/usePageSnapshot';
 import {
@@ -8,7 +9,6 @@ import {
   fetchGenres,
   fetchKidsMovies,
   fetchMoviesCategory,
-  fetchNewReleases,
   fetchPakistaniDramas,
   fetchPunjabiMedia,
   fetchTrending,
@@ -123,7 +123,6 @@ interface HomeSnapshot {
 interface HomeData {
   featured: MediaSummary[];
   trendingMixed: MediaSummary[];
-  newMixed: MediaSummary[];
   topRatedMixed: MediaSummary[];
   pakistaniTrending: MediaSummary[];
   pakistaniNew: MediaSummary[];
@@ -134,6 +133,8 @@ interface HomeData {
   movieGenres: Genre[];
   tvGenres: Genre[];
   kidsMovies: MediaSummary[];
+  hindiMovies: MediaSummary[];
+  hindiTv: MediaSummary[];
 }
 
 export function HomePage({
@@ -196,10 +197,8 @@ export function HomePage({
       const [
         trendingAllRes,
         trendingMoviesRes,
-        newMoviesRes,
         topRatedMoviesRes,
         trendingTvRes,
-        newTvRes,
         topRatedTvRes,
         pakistaniTrendingRes,
         pakistaniNewRes,
@@ -213,13 +212,13 @@ export function HomePage({
         movieGenresList,
         tvGenresList,
         kidsMoviesRes,
+        hindiMoviesRes,
+        hindiTvRes,
       ] = await Promise.all([
         fetchTrending('all', 'week', 1),
         fetchTrending('movie', 'day', 1),
-        fetchNewReleases('movie', { page: 1 }),
         fetchMoviesCategory('top_rated', 1),
         fetchTrending('tv', 'day', 1),
-        fetchNewReleases('tv', { page: 1 }),
         fetchTvCategory('top_rated', 1),
         fetchPakistaniDramas('trending', { page: 1 }),
         fetchPakistaniDramas('new', { page: 1 }),
@@ -233,6 +232,9 @@ export function HomePage({
         fetchGenres('movie').catch(() => [] as Genre[]),
         fetchGenres('tv').catch(() => [] as Genre[]),
         fetchKidsMovies('popular', { page: 1 }).catch(() => null),
+        // Same lists as their View All pages
+        fetchBrowseCategoryPage('hindi-movies', { page: 1 }).catch(() => null),
+        fetchBrowseCategoryPage('hindi-tv', { page: 1 }).catch(() => null),
       ]);
 
       const seenKeys = new Set<string>();
@@ -251,12 +253,6 @@ export function HomePage({
         20,
         true
       );
-      const newMixed = takeUniqueForShelf(
-        interleaveMedia(newMoviesRes.results, newTvRes.results),
-        seenKeys,
-        20,
-        true
-      );
       const topRatedMixed = takeUniqueForShelf(
         interleaveMedia(topRatedMoviesRes.results, topRatedTvRes.results),
         seenKeys,
@@ -264,11 +260,18 @@ export function HomePage({
         true
       );
 
+      // Hindi rows before the Pakistani / Punjabi ones, so they keep their own titles
+      const hindiMovies = hindiMoviesRes
+        ? takeUniqueForShelf(hindiMoviesRes.results, seenKeys, 20, true)
+        : [];
+      const hindiTv = hindiTvRes ? takeUniqueForShelf(hindiTvRes.results, seenKeys, 20, true) : [];
+
       setData({
         featured,
         trendingMixed,
-        newMixed,
         topRatedMixed,
+        hindiMovies,
+        hindiTv,
         pakistaniTrending: takeUniqueForShelf(pakistaniTrendingRes.results, seenKeys, 20, false),
         pakistaniNew: takeUniqueForShelf(pakistaniNewRes.results, seenKeys, 20, false),
         pakistaniPopular: takeUniqueForShelf(pakistaniPopularRes.results, seenKeys, 20, false),
@@ -643,14 +646,6 @@ export function HomePage({
         )}
 
         {renderMediaRow(
-          'new-all',
-          'New & Notable Releases',
-          data.newMixed,
-          { view: 'browse', category: 'new-all' },
-          'Recently released films and newly premiered series'
-        )}
-
-        {renderMediaRow(
           'top-rated-all',
           'Top Rated & Acclaimed',
           data.topRatedMixed,
@@ -746,6 +741,30 @@ export function HomePage({
             </div>
           )}
         </ContentRow>
+
+        {/* Hindi: movies and series in separate rows */}
+        {(data.hindiMovies.length > 0 || data.hindiTv.length > 0) && (
+          <div className="tv-indian-band bg-gradient-to-b from-amber-950/26 via-amber-950/10 to-transparent border-y border-amber-500/15 mt-1">
+            {data.hindiMovies.length > 0 &&
+              renderMediaRow(
+                'hindi-movies',
+                'Hindi Movies',
+                data.hindiMovies,
+                { view: 'browse', category: 'hindi-movies' },
+                'Popular Hindi-language films · provider audio varies by stream',
+                { eyebrow: 'India · Hindi Cinema', accentTone: 'amber', className: 'tv-indian-row' }
+              )}
+            {data.hindiTv.length > 0 &&
+              renderMediaRow(
+                'hindi-tv',
+                'Hindi Series',
+                data.hindiTv,
+                { view: 'browse', category: 'hindi-tv' },
+                'Popular Hindi-language series · provider audio varies by stream',
+                { eyebrow: 'India · Hindi Series', accentTone: 'amber', className: 'tv-indian-row' }
+              )}
+          </div>
+        )}
 
         {/* Punjabi Cinema & Series Spotlight (Single Tabbed Mixed Shelf) */}
         {hasAnyPunjabi && (
