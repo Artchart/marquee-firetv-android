@@ -207,6 +207,7 @@ export function BrowseCategoryPage({
   const showTrendingSort =
     meta.fixedOriginCountry === 'PK' ||
     meta.fixedLanguage === 'pa' ||
+    meta.fixedLanguage === 'hi' ||
     (meta.defaultSort === 'trending' && !meta.fixedLanguage && selectedGenre === null && language === 'all');
 
   const sortOptions: Array<{ id: BrowseSortOption; label: string }> = [

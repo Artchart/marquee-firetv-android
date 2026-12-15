@@ -30,6 +30,10 @@ const VALID_BROWSE_CATEGORIES = new Set<BrowseCategoryId>([
   'punjabi-popular-tv',
   'punjabi-new-tv',
   'kids-movies',
+  'hindi-trending-movies',
+  'hindi-new-movies',
+  'hindi-trending-tv',
+  'hindi-new-tv',
 ]);
 
 export function routeToUrl(route: AppRoute): string {

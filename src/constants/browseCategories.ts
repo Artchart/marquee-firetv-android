@@ -2,6 +2,7 @@ import {
   discoverMedia,
   fetchKidsMovies,
   fetchMoviesCategory,
+  fetchHindiMedia,
   fetchNewReleases,
   fetchPakistaniDramas,
   fetchPunjabiMedia,
@@ -132,6 +133,23 @@ export const BROWSE_CATEGORIES: Record<BrowseCategoryId, BrowseCategoryMeta> = {
     fixedLanguage: 'hi',
     defaultSort: 'popular',
   },
+  'hindi-trending-movies': {
+    id: 'hindi-trending-movies',
+    title: 'Trending Hindi Movies',
+    subtitle:
+      'Hindi-language films trending right now. Provider audio depends on the active player.',
+    mediaType: 'movie',
+    fixedLanguage: 'hi',
+    defaultSort: 'trending',
+  },
+  'hindi-new-movies': {
+    id: 'hindi-new-movies',
+    title: 'New Hindi Movies',
+    subtitle: 'Recently released Hindi-language films, newest first.',
+    mediaType: 'movie',
+    fixedLanguage: 'hi',
+    defaultSort: 'latest',
+  },
   'english-tv': {
     id: 'english-tv',
     title: 'English TV Series',
@@ -148,6 +166,23 @@ export const BROWSE_CATEGORIES: Record<BrowseCategoryId, BrowseCategoryMeta> = {
     mediaType: 'tv',
     fixedLanguage: 'hi',
     defaultSort: 'popular',
+  },
+  'hindi-trending-tv': {
+    id: 'hindi-trending-tv',
+    title: 'Trending Hindi Series',
+    subtitle:
+      'Hindi-language series trending right now. Provider audio depends on the active player.',
+    mediaType: 'tv',
+    fixedLanguage: 'hi',
+    defaultSort: 'trending',
+  },
+  'hindi-new-tv': {
+    id: 'hindi-new-tv',
+    title: 'New Hindi Series',
+    subtitle: 'Recently premiered Hindi-language series, newest first.',
+    mediaType: 'tv',
+    fixedLanguage: 'hi',
+    defaultSort: 'latest',
   },
   'pakistani-trending': {
     id: 'pakistani-trending',
@@ -319,6 +354,10 @@ async function fetchSingleMediaPage(
 
   const effectiveLang =
     meta.fixedLanguage ?? (options.language && options.language !== 'all' ? options.language : null);
+
+  if (effectiveLang === 'hi' && sort === 'trending') {
+    return fetchHindiMedia(mediaType, 'trending', { page, genreId });
+  }
 
   if (sort === 'trending' && !genreId && !effectiveLang) {
     return fetchTrending(mediaType, 'day', page);
