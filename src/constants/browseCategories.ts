@@ -8,11 +8,15 @@ import {
   fetchPunjabiMedia,
   fetchTrending,
   fetchTvCategory,
+  searchMulti,
+  deduplicateMedia,
+  isStrictPakistaniDrama,
+  KIDS_MOVIE_GENRE_IDS,
   getTodayIsoDate,
   interleaveMedia,
   type PaginatedMediaResult,
 } from '../services/tmdb';
-import type { BrowseCategoryId, MediaType } from '../types/media';
+import type { BrowseCategoryId, MediaSummary, MediaType } from '../types/media';
 
 export type BrowseSortOption = 'trending' | 'popular' | 'latest' | 'top_rated';
 
@@ -441,5 +445,46 @@ export async function fetchBrowseCategoryPage(
     sort,
     genreId,
     language: options.language,
+  });
+}
+
+/**
+ * Search the whole TMDB catalog, keeping only titles that belong on this View All page: its
+ * kind (movies / series), its language (Hindi, Punjabi...), Pakistani dramas, kids titles, and the
+ * genre picked on the page. Reads the first few pages of results, most relevant first.
+ */
+export async function searchBrowseCategory(
+  categoryId: BrowseCategoryId,
+  query: string,
+  options: {
+    mediaType?: MediaType | 'all';
+    language?: 'all' | 'en' | 'hi';
+    genreId?: number | null;
+  } = {},
+  signal?: AbortSignal
+): Promise<MediaSummary[]> {
+  const meta = BROWSE_CATEGORIES[categoryId];
+  const targetMedia = meta.mediaType === 'all' ? (options.mediaType ?? 'all') : meta.mediaType;
+  const language =
+    meta.fixedLanguage ?? (options.language && options.language !== 'all' ? options.language : null);
+  const genreId = options.genreId ?? null;
+
+  const pages = await Promise.all(
+    [1, 2, 3].map((page) => searchMulti(query, page, signal).catch(() => null))
+  );
+  if (signal?.aborted) return [];
+  if (!pages[0]) throw new Error('Unable to search titles.');
+
+  const all = deduplicateMedia(pages.flatMap((res) => res?.results ?? []));
+  return all.filter((item) => {
+    if (targetMedia !== 'all' && item.mediaType !== targetMedia) return false;
+    if (meta.fixedOriginCountry === 'PK') return isStrictPakistaniDrama(item);
+    if (language && item.originalLanguage !== language) return false;
+    if (meta.kidsOnly) {
+      if (item.mediaType !== 'movie') return false;
+      if (!KIDS_MOVIE_GENRE_IDS.every((id) => item.genreIds?.includes(id))) return false;
+    }
+    if (genreId !== null && !item.genreIds?.includes(genreId)) return false;
+    return true;
   });
 }
