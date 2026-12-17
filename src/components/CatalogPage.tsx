@@ -1,6 +1,7 @@
 import { Loader2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useLoadMoreFocus } from '../hooks/useLoadMoreFocus';
+import { useEndPageRestore, usePageSnapshot } from '../hooks/usePageSnapshot';
 import {
   ApiError,
   discoverMedia,
@@ -24,6 +25,17 @@ interface CatalogPageProps {
 type SortTab = 'popular' | 'top_rated' | 'latest';
 type LanguageFilter = 'all' | 'en' | 'hi';
 
+/** What Back restores: the filters and every page of titles loaded (Load More) */
+interface CatalogSnapshot {
+  genres: Genre[];
+  selectedGenre: number | null;
+  sortTab: SortTab;
+  languageFilter: LanguageFilter;
+  items: MediaSummary[];
+  page: number;
+  totalPages: number;
+}
+
 export function CatalogPage({
   mediaType,
   onSelectMedia,
@@ -31,15 +43,22 @@ export function CatalogPage({
   isInWatchlist,
   onToggleWatchlist,
 }: CatalogPageProps) {
-  const [genres, setGenres] = useState<Genre[]>([]);
-  const [selectedGenre, setSelectedGenre] = useState<number | null>(null);
-  const [sortTab, setSortTab] = useState<SortTab>('popular');
-  const [languageFilter, setLanguageFilter] = useState<LanguageFilter>('all');
+  const snapshot = usePageSnapshot<CatalogSnapshot>(`catalog-${mediaType}`);
+  const restored = snapshot.restored;
+  const [genres, setGenres] = useState<Genre[]>(restored?.genres ?? []);
+  const [selectedGenre, setSelectedGenre] = useState<number | null>(restored?.selectedGenre ?? null);
+  const [sortTab, setSortTab] = useState<SortTab>(restored?.sortTab ?? 'popular');
+  const [languageFilter, setLanguageFilter] = useState<LanguageFilter>(
+    restored?.languageFilter ?? 'all'
+  );
 
-  const [items, setItems] = useState<MediaSummary[]>([]);
-  const [page, setPage] = useState(1);
-  const [totalPages, setTotalPages] = useState(1);
-  const [loading, setLoading] = useState(true);
+  const [items, setItems] = useState<MediaSummary[]>(restored?.items ?? []);
+  const [page, setPage] = useState(restored?.page ?? 1);
+  const [totalPages, setTotalPages] = useState(restored?.totalPages ?? 1);
+  const filterKey = `${mediaType}|${selectedGenre}|${sortTab}|${languageFilter}`;
+  // The filters the titles on screen are for (they lag behind while new filters load)
+  const [itemsKey, setItemsKey] = useState(restored ? filterKey : '');
+  const [loading, setLoading] = useState(!restored);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
@@ -58,6 +77,7 @@ export function CatalogPage({
   });
 
   useEffect(() => {
+    if (snapshot.restoring.current) return; // Back: keep the filters as they were
     setSelectedGenre(null);
     setSortTab('popular');
     setLanguageFilter('all');
@@ -81,6 +101,7 @@ export function CatalogPage({
       setErrorCode(null);
     }
 
+    const requestKey = filterKey;
     try {
       let data;
       if (selectedGenre !== null || languageFilter !== 'all') {
@@ -129,6 +150,7 @@ export function CatalogPage({
 
       setPage(data.page);
       setTotalPages(data.totalPages);
+      setItemsKey(requestKey);
       setItems((prev) => {
         if (!append) return data.results;
         const seen = new Set(prev.map((m) => m.id));
@@ -152,9 +174,18 @@ export function CatalogPage({
   };
 
   useEffect(() => {
+    if (snapshot.restoring.current) return; // Back: the snapshot already holds the titles
     loadPage(1, false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mediaType, selectedGenre, sortTab, languageFilter]);
+
+  useEndPageRestore(snapshot.restoring);
+
+  useEffect(() => {
+    if (itemsKey !== filterKey) return; // new filters still loading
+    snapshot.save({ genres, selectedGenre, sortTab, languageFilter, items, page, totalPages });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [itemsKey, filterKey, genres, items, page, totalPages]);
 
   const title = mediaType === 'movie' ? 'Movies' : 'TV Shows';
   const subtitle =

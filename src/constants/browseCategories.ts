@@ -2,16 +2,21 @@ import {
   discoverMedia,
   fetchKidsMovies,
   fetchMoviesCategory,
+  fetchHindiMedia,
   fetchNewReleases,
   fetchPakistaniDramas,
   fetchPunjabiMedia,
   fetchTrending,
   fetchTvCategory,
+  searchMulti,
+  deduplicateMedia,
+  isStrictPakistaniDrama,
+  KIDS_MOVIE_GENRE_IDS,
   getTodayIsoDate,
   interleaveMedia,
   type PaginatedMediaResult,
 } from '../services/tmdb';
-import type { BrowseCategoryId, MediaType } from '../types/media';
+import type { BrowseCategoryId, MediaSummary, MediaType } from '../types/media';
 
 export type BrowseSortOption = 'trending' | 'popular' | 'latest' | 'top_rated';
 
@@ -132,6 +137,23 @@ export const BROWSE_CATEGORIES: Record<BrowseCategoryId, BrowseCategoryMeta> = {
     fixedLanguage: 'hi',
     defaultSort: 'popular',
   },
+  'hindi-trending-movies': {
+    id: 'hindi-trending-movies',
+    title: 'Trending Hindi Movies',
+    subtitle:
+      'Hindi-language films trending right now. Provider audio depends on the active player.',
+    mediaType: 'movie',
+    fixedLanguage: 'hi',
+    defaultSort: 'trending',
+  },
+  'hindi-new-movies': {
+    id: 'hindi-new-movies',
+    title: 'New Hindi Movies',
+    subtitle: 'Recently released Hindi-language films, newest first.',
+    mediaType: 'movie',
+    fixedLanguage: 'hi',
+    defaultSort: 'latest',
+  },
   'english-tv': {
     id: 'english-tv',
     title: 'English TV Series',
@@ -148,6 +170,23 @@ export const BROWSE_CATEGORIES: Record<BrowseCategoryId, BrowseCategoryMeta> = {
     mediaType: 'tv',
     fixedLanguage: 'hi',
     defaultSort: 'popular',
+  },
+  'hindi-trending-tv': {
+    id: 'hindi-trending-tv',
+    title: 'Trending Hindi Series',
+    subtitle:
+      'Hindi-language series trending right now. Provider audio depends on the active player.',
+    mediaType: 'tv',
+    fixedLanguage: 'hi',
+    defaultSort: 'trending',
+  },
+  'hindi-new-tv': {
+    id: 'hindi-new-tv',
+    title: 'New Hindi Series',
+    subtitle: 'Recently premiered Hindi-language series, newest first.',
+    mediaType: 'tv',
+    fixedLanguage: 'hi',
+    defaultSort: 'latest',
   },
   'pakistani-trending': {
     id: 'pakistani-trending',
@@ -320,6 +359,10 @@ async function fetchSingleMediaPage(
   const effectiveLang =
     meta.fixedLanguage ?? (options.language && options.language !== 'all' ? options.language : null);
 
+  if (effectiveLang === 'hi' && sort === 'trending') {
+    return fetchHindiMedia(mediaType, 'trending', { page, genreId });
+  }
+
   if (sort === 'trending' && !genreId && !effectiveLang) {
     return fetchTrending(mediaType, 'day', page);
   }
@@ -402,5 +445,46 @@ export async function fetchBrowseCategoryPage(
     sort,
     genreId,
     language: options.language,
+  });
+}
+
+/**
+ * Search the whole TMDB catalog, keeping only titles that belong on this View All page: its
+ * kind (movies / series), its language (Hindi, Punjabi...), Pakistani dramas, kids titles, and the
+ * genre picked on the page. Reads the first few pages of results, most relevant first.
+ */
+export async function searchBrowseCategory(
+  categoryId: BrowseCategoryId,
+  query: string,
+  options: {
+    mediaType?: MediaType | 'all';
+    language?: 'all' | 'en' | 'hi';
+    genreId?: number | null;
+  } = {},
+  signal?: AbortSignal
+): Promise<MediaSummary[]> {
+  const meta = BROWSE_CATEGORIES[categoryId];
+  const targetMedia = meta.mediaType === 'all' ? (options.mediaType ?? 'all') : meta.mediaType;
+  const language =
+    meta.fixedLanguage ?? (options.language && options.language !== 'all' ? options.language : null);
+  const genreId = options.genreId ?? null;
+
+  const pages = await Promise.all(
+    [1, 2, 3].map((page) => searchMulti(query, page, signal).catch(() => null))
+  );
+  if (signal?.aborted) return [];
+  if (!pages[0]) throw new Error('Unable to search titles.');
+
+  const all = deduplicateMedia(pages.flatMap((res) => res?.results ?? []));
+  return all.filter((item) => {
+    if (targetMedia !== 'all' && item.mediaType !== targetMedia) return false;
+    if (meta.fixedOriginCountry === 'PK') return isStrictPakistaniDrama(item);
+    if (language && item.originalLanguage !== language) return false;
+    if (meta.kidsOnly) {
+      if (item.mediaType !== 'movie') return false;
+      if (!KIDS_MOVIE_GENRE_IDS.every((id) => item.genreIds?.includes(id))) return false;
+    }
+    if (genreId !== null && !item.genreIds?.includes(genreId)) return false;
+    return true;
   });
 }

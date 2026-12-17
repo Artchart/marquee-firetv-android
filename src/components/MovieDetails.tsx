@@ -1,5 +1,6 @@
 import { ArrowLeft, Bookmark, Check, Film, Play, RotateCcw, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { useEndPageRestore, usePageSnapshot } from '../hooks/usePageSnapshot';
 import {
   ApiError,
   fetchMovieDetails,
@@ -62,8 +63,10 @@ export function MovieDetails({
   onToggleWatchlist,
   watchProgress,
 }: MovieDetailsProps) {
-  const [movie, setMovie] = useState<MovieDetailsData | null>(null);
-  const [loading, setLoading] = useState(true);
+  // Back to this page (e.g. from the player): show it straight away, as it was
+  const snapshot = usePageSnapshot<MovieDetailsData>(`movie-${movieId}`);
+  const [movie, setMovie] = useState<MovieDetailsData | null>(snapshot.restored);
+  const [loading, setLoading] = useState(!snapshot.restored);
   const [error, setError] = useState<string | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const [posterFailed, setPosterFailed] = useState(false);
@@ -89,9 +92,17 @@ export function MovieDetails({
   };
 
   useEffect(() => {
+    if (snapshot.restoring.current) return;
     loadMovie();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [movieId]);
+
+  useEndPageRestore(snapshot.restoring);
+
+  useEffect(() => {
+    if (movie) snapshot.save(movie);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [movie]);
 
   if (loading) {
     return (

@@ -3,6 +3,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   BROWSE_CATEGORIES,
   fetchBrowseCategoryPage,
+  searchBrowseCategory,
   type BrowseSortOption,
 } from '../constants/browseCategories';
 import { useLoadMoreFocus } from '../hooks/useLoadMoreFocus';
@@ -10,6 +11,7 @@ import { ApiError, fetchGenres, mediaIdentityKey } from '../services/tmdb';
 import type { BrowseCategoryId, Genre, MediaSummary, MediaType } from '../types/media';
 import { EmptyState, ErrorNotice, GridSkeleton, TmdbSetupNotice } from './FeedbackStates';
 import { MovieCard } from './MovieCard';
+import { useEndPageRestore, usePageSnapshot } from '../hooks/usePageSnapshot';
 
 interface BrowseCategoryPageProps {
   category: BrowseCategoryId;
@@ -19,6 +21,20 @@ interface BrowseCategoryPageProps {
   onPlayMedia: (item: MediaSummary) => void;
   isInWatchlist: (id: number, type: MediaType) => boolean;
   onToggleWatchlist: (item: MediaSummary) => void;
+}
+
+/** What Back restores: the filters and every page of titles loaded (Load More) */
+interface BrowseSnapshot {
+  mediaFilter: MediaType | 'all';
+  sortBy: BrowseSortOption;
+  language: 'all' | 'en' | 'hi';
+  genres: Genre[];
+  selectedGenre: number | null;
+  filterText: string;
+  items: MediaSummary[];
+  page: number;
+  totalPages: number;
+  totalResults: number;
 }
 
 export function BrowseCategoryPage({
@@ -32,20 +48,29 @@ export function BrowseCategoryPage({
 }: BrowseCategoryPageProps) {
   const meta = BROWSE_CATEGORIES[category];
 
-  const [mediaFilter, setMediaFilter] = useState<MediaType | 'all'>(meta.mediaType);
-  const [sortBy, setSortBy] = useState<BrowseSortOption>(meta.defaultSort);
-  const [language, setLanguage] = useState<'all' | 'en' | 'hi'>(
-    meta.fixedLanguage === 'en' || meta.fixedLanguage === 'hi' ? meta.fixedLanguage : 'all'
-  );
-  const [genres, setGenres] = useState<Genre[]>([]);
-  const [selectedGenre, setSelectedGenre] = useState<number | null>(null);
-  const [filterText, setFilterText] = useState('');
+  const snapshot = usePageSnapshot<BrowseSnapshot>(`browse-${category}`);
+  const restored = snapshot.restored;
 
-  const [items, setItems] = useState<MediaSummary[]>([]);
-  const [page, setPage] = useState(1);
-  const [totalPages, setTotalPages] = useState(1);
-  const [totalResults, setTotalResults] = useState(0);
-  const [loading, setLoading] = useState(true);
+  const [mediaFilter, setMediaFilter] = useState<MediaType | 'all'>(
+    restored?.mediaFilter ?? meta.mediaType
+  );
+  const [sortBy, setSortBy] = useState<BrowseSortOption>(restored?.sortBy ?? meta.defaultSort);
+  const [language, setLanguage] = useState<'all' | 'en' | 'hi'>(
+    restored?.language ??
+      (meta.fixedLanguage === 'en' || meta.fixedLanguage === 'hi' ? meta.fixedLanguage : 'all')
+  );
+  const [genres, setGenres] = useState<Genre[]>(restored?.genres ?? []);
+  const [selectedGenre, setSelectedGenre] = useState<number | null>(restored?.selectedGenre ?? null);
+  const [filterText, setFilterText] = useState(restored?.filterText ?? '');
+
+  const [items, setItems] = useState<MediaSummary[]>(restored?.items ?? []);
+  const [page, setPage] = useState(restored?.page ?? 1);
+  const [totalPages, setTotalPages] = useState(restored?.totalPages ?? 1);
+  const [totalResults, setTotalResults] = useState(restored?.totalResults ?? 0);
+  const filterKey = `${category}|${mediaFilter}|${sortBy}|${language}|${selectedGenre}`;
+  // The filters the titles on screen are for (they lag behind while new filters load)
+  const [itemsKey, setItemsKey] = useState(restored ? filterKey : '');
+  const [loading, setLoading] = useState(!restored);
   const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
@@ -64,6 +89,7 @@ export function BrowseCategoryPage({
   });
 
   useEffect(() => {
+    if (snapshot.restoring.current) return; // Back: keep the filters as they were
     setMediaFilter(meta.mediaType);
     setSortBy(meta.defaultSort);
     setLanguage(
@@ -74,6 +100,7 @@ export function BrowseCategoryPage({
   }, [category, meta.defaultSort, meta.fixedLanguage, meta.mediaType]);
 
   useEffect(() => {
+    if (snapshot.restoring.current) return; // Back: the snapshot holds the genres
     if (mediaFilter === 'all') {
       setGenres([]);
       setSelectedGenre(null);
@@ -107,6 +134,7 @@ export function BrowseCategoryPage({
       setErrorCode(null);
     }
 
+    const requestKey = filterKey;
     try {
       const data = await fetchBrowseCategoryPage(category, {
         page: targetPage,
@@ -119,6 +147,7 @@ export function BrowseCategoryPage({
       setPage(data.page);
       setTotalPages(data.totalPages);
       setTotalResults(data.totalResults);
+      setItemsKey(requestKey);
       setItems((prev) => {
         if (!append) return data.results;
         const seen = new Set(prev.map(mediaIdentityKey));
@@ -142,23 +171,89 @@ export function BrowseCategoryPage({
   };
 
   useEffect(() => {
+    if (snapshot.restoring.current) return; // Back: the snapshot already holds the titles
     loadPage(1, false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [category, mediaFilter, sortBy, language, selectedGenre]);
 
+  useEndPageRestore(snapshot.restoring);
+
+  useEffect(() => {
+    if (itemsKey !== filterKey) return; // new filters still loading
+    snapshot.save({
+      mediaFilter,
+      sortBy,
+      language,
+      genres,
+      selectedGenre,
+      filterText,
+      items,
+      page,
+      totalPages,
+      totalResults,
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [itemsKey, filterKey, genres, filterText, items, page, totalPages, totalResults]);
+
+  // Search box: titles already loaded that match, then the rest of TMDB's catalog for this page
+  // (same kind, language and genre), so a title shows up even if it was never loaded here
+  const [catalogMatches, setCatalogMatches] = useState<MediaSummary[]>([]);
+  const [catalogSearching, setCatalogSearching] = useState(false);
+  const [catalogSearchError, setCatalogSearchError] = useState<string | null>(null);
+  const searchQuery = filterText.trim();
+
+  useEffect(() => {
+    setCatalogMatches([]);
+    setCatalogSearchError(null);
+    if (searchQuery.length < 2) {
+      setCatalogSearching(false);
+      return;
+    }
+    setCatalogSearching(true);
+    const controller = new AbortController();
+    const timer = window.setTimeout(() => {
+      searchBrowseCategory(
+        category,
+        searchQuery,
+        {
+          mediaType: mediaFilter,
+          language,
+          genreId: mediaFilter === 'all' ? null : selectedGenre,
+        },
+        controller.signal
+      )
+        .then((results) => {
+          if (controller.signal.aborted) return;
+          setCatalogMatches(results);
+        })
+        .catch((err) => {
+          if (controller.signal.aborted) return;
+          setCatalogSearchError(err instanceof Error ? err.message : 'Unable to search titles.');
+        })
+        .finally(() => {
+          if (!controller.signal.aborted) setCatalogSearching(false);
+        });
+    }, 400);
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [category, searchQuery, mediaFilter, language, selectedGenre]);
+
   const filteredItems = useMemo(() => {
-    const q = filterText.trim().toLowerCase();
+    const q = searchQuery.toLowerCase();
     if (!q) return items;
-    return items.filter(
-      (item) =>
-        item.title.toLowerCase().includes(q) ||
-        item.releaseYear.includes(q)
+    const loaded = items.filter(
+      (item) => item.title.toLowerCase().includes(q) || item.releaseYear.includes(q)
     );
-  }, [items, filterText]);
+    const seen = new Set(loaded.map(mediaIdentityKey));
+    return [...loaded, ...catalogMatches.filter((item) => !seen.has(mediaIdentityKey(item)))];
+  }, [items, searchQuery, catalogMatches]);
 
   const showTrendingSort =
     meta.fixedOriginCountry === 'PK' ||
     meta.fixedLanguage === 'pa' ||
+    meta.fixedLanguage === 'hi' ||
     (meta.defaultSort === 'trending' && !meta.fixedLanguage && selectedGenre === null && language === 'all');
 
   const sortOptions: Array<{ id: BrowseSortOption; label: string }> = [
@@ -303,8 +398,8 @@ export function BrowseCategoryPage({
             type="search"
             value={filterText}
             onChange={(e) => setFilterText(e.target.value)}
-            placeholder="Filter loaded titles..."
-            aria-label={`Filter ${meta.title}`}
+            placeholder={`Search ${meta.title}…`}
+            aria-label={`Search ${meta.title}`}
             className="w-full h-11 pl-10 pr-10 rounded-xl bg-[#121217] border border-white/12 focus:border-[#E50914] text-sm text-white placeholder:text-zinc-500 focus:outline-none transition-colors"
           />
           {filterText && (
@@ -371,12 +466,20 @@ export function BrowseCategoryPage({
         )
       )}
 
-      {!loading && !error && filteredItems.length === 0 && (
+      {!loading && !error && filteredItems.length === 0 && searchQuery && catalogSearching && (
+        <p className="py-10 text-center text-sm text-zinc-400" role="status">
+          Searching {meta.title} for &ldquo;{searchQuery}&rdquo;…
+        </p>
+      )}
+
+      {!loading && !error && filteredItems.length === 0 && !(searchQuery && catalogSearching) && (
         <EmptyState
           title="No matching titles found"
           description={
             filterText.trim()
-              ? `No loaded items matched "${filterText.trim()}". Try searching the full TMDB catalog instead.`
+              ? catalogSearchError
+                ? `Could not search right now (${catalogSearchError}). Try again, or search everything instead.`
+                : `Nothing in ${meta.title} matched "${filterText.trim()}". Search everything to include other languages.`
               : 'No titles matched these filters. Try clearing your genre or language filter.'
           }
           actionLabel={filterText.trim() ? 'Search Full Catalog' : 'Reset Filters'}
@@ -395,18 +498,26 @@ export function BrowseCategoryPage({
       {!loading && !error && filteredItems.length > 0 && (
         <>
           <div className="mb-4 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm text-zinc-400 tabular-nums">
-            <span>
-              Showing {filteredItems.length}
-              {totalResults > 0 ? ` of ${totalResults.toLocaleString()}` : ''} titles · Page{' '}
-              {page} of {Math.max(1, totalPages)}
-            </span>
+            {searchQuery ? (
+              <span role="status">
+                {filteredItems.length} {filteredItems.length === 1 ? 'title' : 'titles'} in {meta.title}{' '}
+                matching &ldquo;{searchQuery}&rdquo;
+                {catalogSearching ? ' · searching…' : ''}
+              </span>
+            ) : (
+              <span>
+                Showing {filteredItems.length}
+                {totalResults > 0 ? ` of ${totalResults.toLocaleString()}` : ''} titles · Page{' '}
+                {page} of {Math.max(1, totalPages)}
+              </span>
+            )}
             {filterText.trim() && (
               <button
                 type="button"
                 onClick={() => onOpenSearch(filterText.trim())}
                 className="text-xs sm:text-sm font-medium text-[#E50914] hover:underline cursor-pointer"
               >
-                Search &ldquo;{filterText.trim()}&rdquo; across all TMDB
+                Search &ldquo;{filterText.trim()}&rdquo; in all languages
               </button>
             )}
           </div>

@@ -5,12 +5,14 @@
 //   VIDEO MODE (default, nothing highlighted)
 //     OK / Play-Pause      play / pause
 //     Left / Right         skip 10s (hold: 30s steps)
-//     Down / Up            show the player's controls and highlight the nearest one
+//     Down / Up            show the player's controls and highlight Play / Pause (else the nearest one)
 //   CONTROLS MODE (a player button is highlighted with a red ring)
 //     arrows               move the highlight between the player's own buttons (CC, settings, volume...)
 //     OK                   press it; a menu it opens (CC / quality / settings) gets the highlight
 //                          (on its selected option, else its top one)
-//     Up / Down on a volume control: volume up / down
+//     Up / Down on a volume slider: volume up / down (a mute / volume button is a plain button)
+//     a control that disappears (the big Play button once playing, controls fading out) returns
+//     to VIDEO MODE, unless one took its place (play -> pause): never a jump to a random control
 //     Seek bar: Left / Right move on to the buttons; OK switches to seeking (Left / Right
 //     skip; OK again or Up / Down stop), so the long bar never traps the highlight
 //     Ads: their X / Close / Skip ad buttons can be highlighted and pressed like any control
@@ -18,7 +20,7 @@
 //   BACK (sent by the Marquee page as cmd 'back' while a control is highlighted)
 //     a player menu is open: close it and highlight the button that opened it
 //     an ad is showing: press its X once (an ad frame over the video is hidden instead)
-//     otherwise: clear the highlight (back to VIDEO MODE)
+//     otherwise: clear the highlight (back to VIDEO MODE), letting go of the control's hover and focus
 //   With nothing highlighted, Back opens Marquee's side menu (handled by the page).
 //
 //   Marquee page -> player:  postMessage({ __mq: 'cmd', action: 'toggle'|'play'|'pause'|'seek'|'seek-to'|'mute'|'volume'|'back'|'close-menu', value })
@@ -443,8 +445,23 @@
     return best;
   };
 
+  // Let go of a control completely: our ring, the player's own hover state (a volume slider that
+  // pops out on hover stays open otherwise) and its keyboard focus (players draw their own ring)
+  const release = (el) => {
+    if (!el) return;
+    markOff(el);
+    pointerAt(el, ['pointerout', 'mouseout', 'pointerleave', 'mouseleave']);
+    try {
+      el.blur();
+    } catch (e) {}
+    try {
+      const a = document.activeElement;
+      if (a && a !== document.body && a.tagName !== 'IFRAME' && typeof a.blur === 'function') a.blur();
+    } catch (e) {}
+  };
+
   const clearHighlight = () => {
-    markOff(current);
+    release(current);
     current = null;
     seekAdjust = false;
     menuStack.length = 0;
@@ -584,13 +601,23 @@
     }
     return best;
   };
+  // Outside a menu, only a control that took the old one's place (play -> pause) keeps the
+  // highlight: never jump to some other control (volume, CC) the user did not choose
+  const SAME_SPOT_PX = 48;
+  const inSameSpot = (rect, list) => {
+    const el = nearestTo(rect, list);
+    if (!el) return null;
+    const r = el.getBoundingClientRect();
+    const d = Math.hypot(r.left + r.width / 2 - (rect.left + rect.width / 2), r.top + r.height / 2 - (rect.top + rect.height / 2));
+    return d <= SAME_SPOT_PX ? el : null;
+  };
   const rehome = () => {
     const list = candidates();
     const trigger = pruneMenus(list);
     const target =
       (trigger && trigger.isConnected && isShown(trigger) ? trigger : null) ||
       (menuStack.length ? menuScope(menuStack[menuStack.length - 1], list)[0] : null) ||
-      (lastRect ? nearestTo(lastRect, list) : null);
+      (lastRect ? inSameSpot(lastRect, list) : null);
     if (target) highlight(target);
     else clearHighlight();
   };
@@ -653,6 +680,19 @@
     return false;
   };
 
+  // The control bar's play / pause button (not "playback speed", "playlist", "autoplay"...)
+  const isPlayPauseControl = (el) => {
+    // Its label when it has one ("Play"), else id / class ("jw-icon-playback", "vjs-play-control")
+    const label = (el.getAttribute('aria-label') || el.getAttribute('title') || '').trim();
+    const text = label || describe(el);
+    if (/^(play|pause)$/i.test(label)) return true;
+    if (!/(^|[\s_-])(play|pause)($|[\s_-]|back|button|btn|control)/i.test(text)) return false;
+    if (/playback/i.test(text) && !/icon-playback|playback-?(button|btn|toggle)/i.test(text)) return false;
+    if (/speed|rate|list|auto|next|prev|forward|rewind|setting/i.test(text)) return false;
+    const r = el.getBoundingClientRect();
+    return r.width <= 160 && r.height <= 160; // the small bar button, not a big overlay
+  };
+
   // After pressing a control: if it opened a menu (CC, quality, settings), highlight the active
   // option inside it; if the menu closed (option picked), go back to the button that opened it
   const followPopup = (pressed, before, onNothing) => {
@@ -693,17 +733,24 @@
         }
         if (isMenu) menuStack.push({ trigger: pressed, before });
         if (!isMenu && pressed.isConnected && isShown(pressed)) return true; // e.g. a tooltip
+        if (!isMenu) {
+          // The pressed control was swapped (play -> pause): follow it. Anything else that showed
+          // up (the control bar fading in after Play) is not where the user was: back to video mode
+          const swapped = menuStack.length ? best : inSameSpot(pr, fresh);
+          if (swapped) highlight(swapped);
+          else clearHighlight();
+          return true;
+        }
         highlight(best);
         return true;
       }
       if (!pressed.isConnected || !isShown(pressed)) {
-        // The pressed control is gone (an option in a menu that has now closed)
+        // The pressed control is gone (an option in a menu that has now closed, or the big Play
+        // button once the video started)
         const trigger = pruneMenus(after);
         if (trigger && trigger.isConnected && isShown(trigger)) highlight(trigger);
         else {
-          const next = menuStack.length
-            ? menuScope(menuStack[menuStack.length - 1], after)[0]
-            : findNext(centreRect(), 'down', after);
+          const next = menuStack.length ? menuScope(menuStack[menuStack.length - 1], after)[0] : null;
           if (next) highlight(next);
           else clearHighlight();
         }
@@ -883,7 +930,15 @@
     }
   };
 
-  setInterval(() => checkAds(true), 1500);
+  setInterval(() => {
+    checkAds(true);
+    // While a control is highlighted, repeat it to the page: it may have assumed a Back press
+    // already cleared it, and would then leave the player instead of clearing the highlight
+    if (current || menuStack.length) {
+      lastUi = '';
+      reportUi();
+    }
+  }, 1500);
 
   // ---------- commands from the Marquee page ----------
   // 'seek-to' (Resume / Restart) waits until the video can seek, for up to 20s
@@ -1034,8 +1089,9 @@
         });
         return true;
       }
-      // Volume control highlighted: Up / Down change the volume (Left / Right keep moving)
-      if ((name === 'up' || name === 'down') && isVolumeControl(current)) {
+      // Volume slider highlighted: Up / Down change the volume (Left / Right keep moving).
+      // A mute / volume button is an ordinary button: Up from it leaves, as from any other.
+      if ((name === 'up' || name === 'down') && isSlider(current) && !isSeekSlider(current)) {
         stepVideoVolume(v, name === 'up' ? 1 : -1);
         return true;
       }
@@ -1086,10 +1142,14 @@
       // An ad's X first, so it can be closed straight away
       let next = freshCloseButtons()[0] || null;
       if (!next) {
-        // Land on the buttons, not the long seek bar (it is one more press away)
+        // Always start on the same control, the play / pause button, so the first press is
+        // predictable; else the nearest button (not the long seek bar, one more press away)
         const list = candidates();
         const buttons = list.filter((el) => !(isSlider(el) && isSeekSlider(el)));
-        next = findNext(centreRect(), name, buttons) || findNext(centreRect(), name, list);
+        next =
+          buttons.find(isPlayPauseControl) ||
+          findNext(centreRect(), name, buttons) ||
+          findNext(centreRect(), name, list);
       }
       if (next) highlight(next);
       return Boolean(next);

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useState } from 'react';
 import { BrowseCategoryPage } from './components/BrowseCategoryPage';
 import { CatalogPage } from './components/CatalogPage';
 import { ContinueWatching } from './components/ContinueWatching';
@@ -13,7 +13,7 @@ import { TVDetails } from './components/TVDetails';
 import { TvPointerOverlay } from './components/TvPointerOverlay';
 import { VideoPlayer } from './components/VideoPlayer';
 import { Watchlist } from './components/Watchlist';
-import { routeToUrl, useRouter } from './hooks/useRouter';
+import { getSavedScrollPosition, routeToUrl, useRouter } from './hooks/useRouter';
 import { useTvNavigation } from './hooks/useTvNavigation';
 import { useWatchlist } from './hooks/useWatchlist';
 import { useWatchProgress } from './hooks/useWatchProgress';
@@ -52,6 +52,45 @@ export default function App() {
     tmdbId: number;
     mode: PlaybackStartMode;
   } | null>(null);
+
+  // Back: every page comes back scrolled where it was (before the remote's highlight is put back
+  // on the title it was on). Pages still loading are scrolled as soon as they are tall enough.
+  const routeUrl = routeToUrl(route);
+  useLayoutEffect(() => {
+    if (navDirection !== 'pop') return;
+    const target = getSavedScrollPosition(routeUrl);
+    if (target === null) return;
+    let cancelled = false;
+    let frame = 0;
+    const startedAt = performance.now();
+    const stop = () => {
+      cancelled = true;
+      window.cancelAnimationFrame(frame);
+    };
+    const attempt = () => {
+      if (cancelled) return;
+      const root = document.documentElement;
+      const maxScroll = root.scrollHeight - window.innerHeight;
+      // A jump, not the page's smooth scrolling (which the highlight's own scroll would cut short)
+      const prevBehavior = root.style.scrollBehavior;
+      root.style.scrollBehavior = 'auto';
+      window.scrollTo({ top: Math.min(target, Math.max(0, maxScroll)), behavior: 'instant' });
+      root.style.scrollBehavior = prevBehavior;
+      if (maxScroll >= target - 2 || performance.now() - startedAt > 3000) return;
+      frame = window.requestAnimationFrame(attempt);
+    };
+    attempt();
+    // The user taking over (a key, a wheel, a touch) ends it
+    window.addEventListener('keydown', stop, true);
+    window.addEventListener('wheel', stop, { passive: true });
+    window.addEventListener('touchstart', stop, { passive: true });
+    return () => {
+      stop();
+      window.removeEventListener('keydown', stop, true);
+      window.removeEventListener('wheel', stop);
+      window.removeEventListener('touchstart', stop);
+    };
+  }, [routeUrl, navDirection]);
 
   useEffect(() => {
     if (route.view !== 'watch-movie') {
@@ -213,6 +252,7 @@ export default function App() {
 
         {route.view === 'browse' && (
           <BrowseCategoryPage
+            key={route.category}
             category={route.category}
             onBack={goBack}
             onOpenSearch={(q) => navigate({ view: 'search', query: q })}
@@ -261,6 +301,7 @@ export default function App() {
 
         {route.view === 'movie-details' && (
           <MovieDetails
+            key={route.id}
             movieId={route.id}
             onBack={goBack}
             onPlayMovie={(movie, startMode) => {
@@ -280,6 +321,7 @@ export default function App() {
 
         {route.view === 'tv-details' && (
           <TVDetails
+            key={route.id}
             tvId={route.id}
             initialSeason={route.season}
             onBack={goBack}

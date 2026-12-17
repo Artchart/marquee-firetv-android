@@ -476,6 +476,78 @@ function findBestCandidate(
   return best;
 }
 
+// ---------- row header stops (View All) ----------
+// Up / Down between content rows stop on the row's header buttons (View All) on the way, wherever
+// the highlight is in the row, instead of only when a card right below the button was highlighted.
+
+function getRowHeaderControls(section: Element | null): HTMLElement[] {
+  const header = section?.querySelector<HTMLElement>('[data-tv-row-header="true"]');
+  if (!header) return [];
+  return Array.from(header.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).filter(
+    isElementNavigable
+  );
+}
+
+function getRowSection(el: Element | null): HTMLElement | null {
+  return el?.closest<HTMLElement>('[data-tv-row-section="true"]') ?? null;
+}
+
+/** The row's cards (scroller items) inside a row section */
+function isInSectionRow(el: Element, section: HTMLElement): boolean {
+  const row = el.closest('[data-tv-row]');
+  return Boolean(row && section.contains(row));
+}
+
+/**
+ * Up / Down: the header stop to land on instead of `next`, or null to keep `next`.
+ * - Up from a card of a row: that row's header (View All)
+ * - Down into a row's cards from above it: that row's header first
+ */
+function findRowHeaderStop(
+  current: HTMLElement,
+  next: HTMLElement | null,
+  dir: 'up' | 'down'
+): HTMLElement | null {
+  let section: HTMLElement | null = null;
+  if (dir === 'up') {
+    const own = getRowSection(current);
+    if (own && isInSectionRow(current, own)) section = own;
+  } else if (next) {
+    const target = getRowSection(next);
+    if (target && isInSectionRow(next, target) && !target.contains(current)) section = target;
+  }
+  if (!section) return null;
+  const controls = getRowHeaderControls(section);
+  if (controls.length === 0 || controls.includes(current)) return null;
+  if (next && controls.includes(next)) return null;
+  // Several header buttons: the one nearest the card, else View All (the last one)
+  return findBestCandidate(current, controls, dir) ?? controls[controls.length - 1];
+}
+
+/**
+ * Leaving a header stop Up / Down into a row: the card in the column the user came from (the
+ * very card when it is still on screen), not the card under the View All button at the far right.
+ */
+function findCardInColumn(row: HTMLElement, column: { x: number; card: HTMLElement | null }) {
+  if (column.card && row.contains(column.card) && isElementNavigable(column.card)) {
+    const r = column.card.getBoundingClientRect();
+    if (r.right > 0 && r.left < window.innerWidth) return column.card;
+  }
+  let best: HTMLElement | null = null;
+  let bestDist = Number.POSITIVE_INFINITY;
+  for (const el of Array.from(row.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR))) {
+    if (!isElementNavigable(el)) continue;
+    const r = el.getBoundingClientRect();
+    if (r.right <= 0 || r.left >= window.innerWidth) continue; // scrolled out of view
+    const dist = Math.abs((r.left + r.right) / 2 - column.x);
+    if (dist < bestDist) {
+      bestDist = dist;
+      best = el;
+    }
+  }
+  return best;
+}
+
 function getElementFocusKey(el: HTMLElement): string | null {
   if (el.dataset.tvFocusKey) return el.dataset.tvFocusKey;
   if (el.id) return `#${el.id}`;
@@ -541,6 +613,10 @@ export function useTvNavigation({
   // one press twice, which skipped a movie)
   const lastArrowMoveRef = useRef<{ dir: string; at: number }>({ dir: '', at: 0 });
   const lastPointerPosRef = useRef<{ x: number; y: number } | null>(null);
+  // Stopped on a row's View All on the way between rows: where the highlight came from
+  const headerStopRef = useRef<{ header: HTMLElement; x: number; card: HTMLElement | null } | null>(
+    null
+  );
   const routeKeyRef = useRef(routeKey);
   const focusHistoryMapRef = useRef<Map<string, string>>(new Map());
   // Per page: row name -> focus key of the title last highlighted in that row
@@ -698,7 +774,8 @@ export function useTvNavigation({
     let settled = false;
     const observer = new MutationObserver(() => {
       if (settled) return;
-      if (tryFocusTarget(!savedKey || performance.now() - routeStartedAt >= 950)) {
+      // Back: wait longer for the title it was on (a page reloading its data), then give up
+      if (tryFocusTarget(!savedKey || performance.now() - routeStartedAt >= 4000)) {
         settled = true;
         observer.disconnect();
       }
@@ -719,18 +796,24 @@ export function useTvNavigation({
         }
       }, 360),
       window.setTimeout(() => {
-        if (!settled && tryFocusTarget(true)) {
+        if (!settled && tryFocusTarget(!savedKey)) {
           settled = true;
           observer.disconnect();
         }
       }, 950),
+      window.setTimeout(() => {
+        if (!settled && tryFocusTarget(!savedKey)) {
+          settled = true;
+          observer.disconnect();
+        }
+      }, 2500),
       window.setTimeout(() => {
         if (!settled) {
           tryFocusTarget(true);
           settled = true;
           observer.disconnect();
         }
-      }, 2500),
+      }, savedKey ? 4000 : 2600),
     ];
 
     return () => {
@@ -925,6 +1008,33 @@ export function useTvNavigation({
       }
 
       nextEl = findBestCandidate(activeEl, allElements, dir);
+      if (dir === 'up' || dir === 'down') {
+        const stop = headerStopRef.current;
+        headerStopRef.current = null;
+        let headerStop = findRowHeaderStop(activeEl, nextEl, dir);
+        // Already heading straight for a row's View All: remember the column all the same
+        if (
+          !headerStop &&
+          nextEl?.closest('[data-tv-row-header="true"]') &&
+          !activeEl.closest('[data-tv-row-header="true"]')
+        ) {
+          headerStop = nextEl;
+        }
+        if (headerStop) {
+          const r = activeEl.getBoundingClientRect();
+          headerStopRef.current = {
+            header: headerStop,
+            x: (r.left + r.right) / 2,
+            card: activeEl.closest('[data-tv-row]') ? activeEl : null,
+          };
+          nextEl = headerStop;
+        } else if (stop && stop.header === activeEl && nextEl) {
+          // From View All back into a row: the column the user was in
+          const row = nextEl.closest<HTMLElement>('[data-tv-row]');
+          const inColumn = row ? findCardInColumn(row, stop) : null;
+          if (inColumn) nextEl = inColumn;
+        }
+      }
       // Nothing level with it (e.g. a side column next to a video): go to the nearest item that way
       if (!nextEl && (dir === 'left' || dir === 'right')) {
         nextEl = findBestCandidate(activeEl, allElements, dir, true);
