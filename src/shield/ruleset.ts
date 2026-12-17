@@ -195,8 +195,6 @@ const PROTECTED_INFRASTRUCTURE_DOMAINS = new Set<string>([
   'www.viduki.net',
   'api.viduki.net',
   'multilang-api.viduki.net',
-  'vidcore.org',
-  'vidcore.io',
   'smashystream.com',
   'embed.smashystream.com',
 ]);
