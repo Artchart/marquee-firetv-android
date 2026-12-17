@@ -216,7 +216,6 @@ export function CatalogPage({
                 <button
                   key={tab.id}
                   type="button"
-                  data-tv-autofocus={tab.id === 'popular' ? 'true' : undefined}
                   onClick={() => setSortTab(tab.id)}
                   className={`px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
                     active ? 'bg-[#E50914] text-white' : 'text-zinc-400 hover:text-white'
@@ -299,7 +298,7 @@ export function CatalogPage({
             ref={gridRef}
             className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4 sm:gap-5"
           >
-            {items.map((item) => (
+            {items.map((item, index) => (
               <MovieCard
                 key={`${item.mediaType}-${item.id}`}
                 id={item.id}
@@ -313,6 +312,7 @@ export function CatalogPage({
                 onPlay={() => onPlayMedia(item)}
                 onToggleWatchlist={() => onToggleWatchlist(item)}
                 fluid
+                autoFocusTv={index === 0}
               />
             ))}
           </div>

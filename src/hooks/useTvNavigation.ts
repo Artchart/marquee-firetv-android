@@ -225,7 +225,65 @@ export function openKeyboardFor(el: HTMLInputElement | HTMLTextAreaElement) {
   window.MarqueeNative?.showKeyboard?.();
 }
 
-function scrollFocusedIntoView(el: HTMLElement) {
+/** Title row or poster a TV control belongs to: the block that must be fully readable on screen */
+function getTvScrollAnchor(el: HTMLElement): HTMLElement | null {
+  const section = el.closest<HTMLElement>('.tv-content-row');
+  if (section) return section;
+  return el.closest('[data-tv-card="true"]') ? el.closest<HTMLElement>('article') : null;
+}
+
+/**
+ * TV browsing pages: one scroll per press to a fixed resting place, so a row always sits in the
+ * same spot (its name just below the menu bar) whichever direction it was reached from.
+ */
+function scrollTvPage(el: HTMLElement) {
+  const scroller = el.closest<HTMLElement>('[data-tv-row], .overflow-x-auto');
+  if (scroller && scroller.scrollWidth > scroller.clientWidth) {
+    const item = el.closest<HTMLElement>('article') ?? el;
+    const itemRect = item.getBoundingClientRect();
+    const box = scroller.getBoundingClientRect();
+    scroller.scrollTo({
+      left:
+        scroller.scrollLeft + itemRect.left + itemRect.width / 2 - (box.left + box.width / 2),
+      behavior: 'smooth',
+    });
+  }
+
+  const headerBottom = document.querySelector('header')?.getBoundingClientRect().bottom ?? 0;
+  const topSafe = Math.max(48, headerBottom) + 8;
+  const bottomSafe = window.innerHeight - 20;
+  const anchor = getTvScrollAnchor(el);
+  const rect = (anchor ?? el).getBoundingClientRect();
+  const top = rect.top + window.scrollY;
+  const bottom = rect.bottom + window.scrollY;
+
+  let target: number;
+  if (bottom <= bottomSafe) {
+    target = 0; // fits on the first screen: show the top of the page
+  } else if (anchor) {
+    // A poster in a grid grows by 4% on each side plus its frame: leave room under the menu bar
+    const growth = anchor.tagName === 'ARTICLE' ? el.offsetHeight * 0.04 + 8 : 0;
+    target = top - topSafe - growth;
+  } else if (rect.top < topSafe) {
+    target = top - topSafe;
+  } else if (rect.bottom > bottomSafe) {
+    target = bottom - bottomSafe;
+  } else {
+    return;
+  }
+  window.scrollTo({ top: Math.max(0, target), behavior: 'smooth' });
+}
+
+export function scrollFocusedIntoView(el: HTMLElement) {
+  if (
+    document.documentElement.dataset.tvDevice === 'true' &&
+    !window.location.pathname.startsWith('/watch/') &&
+    !isInNavChrome(el)
+  ) {
+    scrollTvPage(el);
+    return;
+  }
+
   const isHeaderOrBottomNav = Boolean(
     el.closest('header') || el.closest('[data-tv-bottom-nav="true"]')
   );
@@ -270,6 +328,13 @@ function scrollFocusedIntoView(el: HTMLElement) {
       window.scrollBy({ top: rect.bottom - bottomSafe, behavior: 'smooth' });
     }
   });
+}
+
+/** Name of the poster row a control is in, used to remember the last title picked there */
+function getRowMemoryKey(el: HTMLElement): { row: HTMLElement; name: string } | null {
+  const row = el.closest<HTMLElement>('[data-tv-row-name]');
+  const name = row?.dataset.tvRowName;
+  return row && name ? { row, name } : null;
 }
 
 function findNextInRow(
@@ -478,6 +543,9 @@ export function useTvNavigation({
   const lastPointerPosRef = useRef<{ x: number; y: number } | null>(null);
   const routeKeyRef = useRef(routeKey);
   const focusHistoryMapRef = useRef<Map<string, string>>(new Map());
+  // Per page: row name -> focus key of the title last highlighted in that row
+  const rowMemoryRef = useRef<Map<string, Map<string, string>>>(new Map());
+  const lastRouteKeyRef = useRef<string | null>(null);
   const userInteractedOnRouteRef = useRef(false);
   const prevControlModeRef = useRef<RemoteControlMode>(controlMode);
 
@@ -556,6 +624,12 @@ export function useTvNavigation({
       const key = getElementFocusKey(target);
       if (key) {
         focusHistoryMapRef.current.set(routeKeyRef.current, key);
+        const memory = getRowMemoryKey(target);
+        if (memory) {
+          const pageRows = rowMemoryRef.current.get(routeKeyRef.current) ?? new Map<string, string>();
+          pageRows.set(memory.name, key);
+          rowMemoryRef.current.set(routeKeyRef.current, pageRows);
+        }
       }
     };
 
@@ -566,6 +640,11 @@ export function useTvNavigation({
   // Focus saved item (on Back) or primary autofocus landmark when route changes in Button Mode
   useEffect(() => {
     userInteractedOnRouteRef.current = false;
+    // Opening a page afresh starts every row at its beginning; Back keeps the remembered titles
+    if (lastRouteKeyRef.current !== routeKey) {
+      lastRouteKeyRef.current = routeKey;
+      if (navDirection !== 'pop') rowMemoryRef.current.delete(routeKey);
+    }
     if (controlMode === 'mouse') return;
     if (!tvModeActiveRef.current && !isTvEnvironment()) return;
     enableTvMode();
@@ -598,7 +677,10 @@ export function useTvNavigation({
 
       const elapsed = performance.now() - routeStartedAt;
       const target = findDefaultFocusTarget({
-        requireAutofocus: elapsed < 350,
+        // While titles are still loading, wait for the first one rather than a filter button
+        requireAutofocus:
+          elapsed < 350 ||
+          (elapsed < 2400 && document.querySelector('[data-tv-loading="true"]') !== null),
         allowHeader: elapsed >= 2400,
       });
       if (target) {
@@ -846,6 +928,19 @@ export function useTvNavigation({
       // Nothing level with it (e.g. a side column next to a video): go to the nearest item that way
       if (!nextEl && (dir === 'left' || dir === 'right')) {
         nextEl = findBestCandidate(activeEl, allElements, dir, true);
+      }
+      // Entering another poster row: go back to the title last highlighted there
+      if (nextEl && (dir === 'up' || dir === 'down')) {
+        const memory = getRowMemoryKey(nextEl);
+        if (memory && !memory.row.contains(activeEl)) {
+          const savedKey = rowMemoryRef.current.get(routeKeyRef.current)?.get(memory.name);
+          const remembered = savedKey
+            ? Array.from(memory.row.querySelectorAll<HTMLElement>('[data-tv-focus-key]')).find(
+                (node) => node.dataset.tvFocusKey === savedKey
+              )
+            : undefined;
+          if (remembered && isElementNavigable(remembered)) nextEl = remembered;
+        }
       }
       if (nextEl) {
         e.preventDefault();

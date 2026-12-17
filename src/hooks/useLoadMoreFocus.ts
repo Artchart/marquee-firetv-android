@@ -1,4 +1,5 @@
 import { type RefObject, useLayoutEffect, useRef } from 'react';
+import { scrollFocusedIntoView } from './useTvNavigation';
 
 interface UseLoadMoreFocusOptions {
   gridRef: RefObject<HTMLDivElement | null>;
@@ -42,7 +43,9 @@ export function useLoadMoreFocus({
       if (target && document.activeElement !== target) {
         target.focus({ preventScroll: true });
       }
-      if (firstNew) {
+      if (firstNew && document.documentElement.dataset.tvDevice === 'true') {
+        scrollFocusedIntoView(firstNew);
+      } else if (firstNew) {
         const top = firstNew.getBoundingClientRect().top + window.scrollY;
         // New row about a third of the way down, with a bit of the previous row still showing
         window.scrollTo({ top: Math.max(0, top - window.innerHeight * 0.3), behavior: 'smooth' });
