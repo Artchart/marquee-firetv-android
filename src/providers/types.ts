@@ -11,7 +11,9 @@ export type ProviderId =
   | 'vidsrcpk'
   | 'embedwave'
   | '2embed'
-  | 'viduki';
+  | 'viduki'
+  | 'vidcore'
+  | 'smashystream';
 
 export type ProviderAvailabilityStatus = 'enabled' | 'disabled';
 
