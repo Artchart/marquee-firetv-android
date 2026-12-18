@@ -26,6 +26,7 @@ import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -73,6 +74,7 @@ class MainActivity : AppCompatActivity() {
 
     private lateinit var updatePrefs: UpdatePreferences
     private lateinit var apkInstaller: ApkUpdateInstaller
+    private lateinit var adBlocker: AdBlocker
     private val updateExecutor = Executors.newSingleThreadExecutor()
     private val mainHandler = Handler(Looper.getMainLooper())
     private val splashFallbackRunnable = Runnable { dismissSplash() }
@@ -179,6 +181,10 @@ class MainActivity : AppCompatActivity() {
         @JavascriptInterface
         fun getAppVersion(): String = BuildConfig.VERSION_NAME
 
+        /** Frame script: hide boxes (ad frames, banners) that load from a blocked ad site */
+        @JavascriptInterface
+        fun isAdHost(host: String?): Boolean = adBlocker.isAdHost(host)
+
         /** OK on a search / text box: show the on-screen keyboard, whatever remote is used */
         @JavascriptInterface
         fun showKeyboard() {
@@ -245,6 +251,8 @@ class MainActivity : AppCompatActivity() {
 
         updatePrefs = UpdatePreferences(this)
         apkInstaller = ApkUpdateInstaller(this)
+        adBlocker = AdBlocker(this, BuildConfig.GITHUB_REPO.trim())
+        adBlocker.start()
 
         setupWindowInsets()
         applySystemUiMode()
@@ -488,6 +496,18 @@ class MainActivity : AppCompatActivity() {
         installRemoteBridge()
 
         webView.webViewClient = object : WebViewClient() {
+            // Every request, including those inside the players' frames: cancel ad networks
+            override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): WebResourceResponse? {
+                return try {
+                    adBlocker.intercept(request)
+                } catch (e: Exception) {
+                    null
+                }
+            }
+
             override fun shouldOverrideUrlLoading(
                 view: WebView?,
                 request: WebResourceRequest?
@@ -1232,6 +1252,7 @@ class MainActivity : AppCompatActivity() {
             switchModeLabel,
             getString(R.string.menu_check_updates),
             getString(R.string.menu_clear_cache),
+            getString(R.string.menu_ad_blocking),
             getString(R.string.menu_exit)
         )
 
@@ -1277,7 +1298,8 @@ class MainActivity : AppCompatActivity() {
                         webView.requestFocus()
                         Toast.makeText(this, R.string.cache_cleared, Toast.LENGTH_SHORT).show()
                     }
-                    6 -> finish()
+                    6 -> mainHandler.post { showAdBlockMenu() }
+                    7 -> finish()
                 }
             }
             .setNegativeButton(R.string.menu_close, null)
@@ -1285,13 +1307,149 @@ class MainActivity : AppCompatActivity() {
         quickMenuDialog = menuDialog
         updateNativePointerVisibility()
         menuDialog.setOnDismissListener {
-            quickMenuDialog = null
+            if (quickMenuDialog === menuDialog) quickMenuDialog = null
             updateNativePointerVisibility()
             if (!isFinishing && !isDestroyed && errorOverlay.visibility != View.VISIBLE && !isMouseModeEnabled) {
                 webView.requestFocus()
             }
         }
         menuDialog.show()
+    }
+
+    // ---------- ad blocking menu ----------
+
+    private fun showAdDialog(builder: AlertDialog.Builder) {
+        val dialog = builder.create()
+        quickMenuDialog = dialog
+        updateNativePointerVisibility()
+        dialog.setOnDismissListener {
+            if (quickMenuDialog === dialog) quickMenuDialog = null
+            updateNativePointerVisibility()
+            if (!isFinishing && !isDestroyed && errorOverlay.visibility != View.VISIBLE && !isMouseModeEnabled) {
+                webView.requestFocus()
+            }
+        }
+        dialog.show()
+    }
+
+    private fun showAdBlockMenu() {
+        if (isFinishing || isDestroyed) return
+        val reports = adBlocker.reports()
+        val blockedTotal = reports.sumOf { it.blocked }
+        val status = getString(
+            R.string.adblock_status,
+            if (adBlocker.enabled) getString(R.string.adblock_on) else getString(R.string.adblock_off),
+            blockedTotal,
+            adBlocker.publicListSize + AdBlocker.BUILT_IN_BLOCK.size,
+            adBlocker.ownerListSize,
+            adBlocker.deviceBlockedSites().size
+        )
+        val items = arrayOf(
+            if (adBlocker.enabled) getString(R.string.adblock_turn_off) else getString(R.string.adblock_turn_on),
+            getString(R.string.adblock_sites_seen),
+            getString(R.string.adblock_device_list),
+            getString(R.string.adblock_update_lists)
+        )
+        showAdDialog(
+            AlertDialog.Builder(this, R.style.Theme_Marquee_Dialog)
+                .setTitle(status)
+                .setItems(items) { _, which ->
+                    when (which) {
+                        0 -> {
+                            adBlocker.setEnabled(!adBlocker.enabled)
+                            webView.reload()
+                            Toast.makeText(
+                                this,
+                                if (adBlocker.enabled) R.string.adblock_now_on else R.string.adblock_now_off,
+                                Toast.LENGTH_SHORT
+                            ).show()
+                        }
+                        1 -> mainHandler.post { showSitesSeenServers() }
+                        2 -> mainHandler.post { showDeviceBlockedSites() }
+                        3 -> {
+                            Toast.makeText(this, R.string.adblock_updating, Toast.LENGTH_SHORT).show()
+                            adBlocker.refreshLists(force = true) { ok ->
+                                runOnUiThread {
+                                    if (isFinishing || isDestroyed) return@runOnUiThread
+                                    Toast.makeText(
+                                        this,
+                                        if (ok) getString(R.string.adblock_updated, adBlocker.publicListSize + AdBlocker.BUILT_IN_BLOCK.size, adBlocker.ownerListSize)
+                                        else getString(R.string.adblock_update_failed),
+                                        Toast.LENGTH_LONG
+                                    ).show()
+                                }
+                            }
+                        }
+                    }
+                }
+                .setNegativeButton(R.string.menu_close, null)
+        )
+    }
+
+    /** Which server's sites to look at (the servers watched since the app started). */
+    private fun showSitesSeenServers() {
+        if (isFinishing || isDestroyed) return
+        val reports = adBlocker.reports()
+        if (reports.isEmpty()) {
+            Toast.makeText(this, R.string.adblock_nothing_seen, Toast.LENGTH_LONG).show()
+            return
+        }
+        val labels = reports.map {
+            getString(R.string.adblock_server_line, it.server, it.blocked, it.seen.size)
+        }.toTypedArray()
+        showAdDialog(
+            AlertDialog.Builder(this, R.style.Theme_Marquee_Dialog)
+                .setTitle(R.string.adblock_pick_server)
+                .setItems(labels) { _, which -> mainHandler.post { showSitesSeen(reports[which]) } }
+                .setNeutralButton(R.string.adblock_clear_report) { _, _ -> adBlocker.clearReports() }
+                .setNegativeButton(R.string.menu_close, null)
+        )
+    }
+
+    /** The other sites a server loaded that were not blocked: tick ad sites to block them. */
+    private fun showSitesSeen(report: AdBlocker.ServerReport) {
+        if (isFinishing || isDestroyed) return
+        if (report.seen.isEmpty()) {
+            Toast.makeText(this, R.string.adblock_nothing_seen, Toast.LENGTH_LONG).show()
+            return
+        }
+        val hosts = report.seen.map { it.first }
+        val labels = report.seen.map { "${it.first}  (${it.second})" }.toTypedArray()
+        val checked = BooleanArray(hosts.size)
+        showAdDialog(
+            AlertDialog.Builder(this, R.style.Theme_Marquee_Dialog)
+                .setTitle(getString(R.string.adblock_seen_title, report.server, report.blocked))
+                .setMultiChoiceItems(labels, checked) { _, which, isChecked -> checked[which] = isChecked }
+                .setPositiveButton(R.string.adblock_block_ticked) { _, _ ->
+                    val picked = hosts.filterIndexed { i, _ -> checked[i] }
+                    if (picked.isNotEmpty()) {
+                        adBlocker.blockOnThisDevice(picked)
+                        Toast.makeText(this, getString(R.string.adblock_blocked_n, picked.size), Toast.LENGTH_SHORT).show()
+                    }
+                }
+                .setNegativeButton(R.string.menu_close, null)
+        )
+    }
+
+    /** Sites blocked from this menu on this device: tick to unblock. */
+    private fun showDeviceBlockedSites() {
+        if (isFinishing || isDestroyed) return
+        val hosts = adBlocker.deviceBlockedSites()
+        if (hosts.isEmpty()) {
+            Toast.makeText(this, R.string.adblock_device_empty, Toast.LENGTH_LONG).show()
+            return
+        }
+        val checked = BooleanArray(hosts.size)
+        showAdDialog(
+            AlertDialog.Builder(this, R.style.Theme_Marquee_Dialog)
+                .setTitle(R.string.adblock_device_title)
+                .setMultiChoiceItems(hosts.toTypedArray(), checked) { _, which, isChecked -> checked[which] = isChecked }
+                .setPositiveButton(R.string.adblock_unblock_ticked) { _, _ ->
+                    val picked = hosts.filterIndexed { i, _ -> checked[i] }
+                    if (picked.isNotEmpty()) adBlocker.unblockOnThisDevice(picked)
+                }
+                .setNegativeButton(R.string.menu_close, null)
+        )
     }
 
     override fun onResume() {
@@ -1334,6 +1492,7 @@ class MainActivity : AppCompatActivity() {
         downloadDialog?.dismiss()
         quickMenuDialog?.dismiss()
         updateExecutor.shutdownNow()
+        adBlocker.shutdown()
         customViewCallback?.onCustomViewHidden()
         webView.stopLoading()
         webView.destroy()

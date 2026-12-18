@@ -1244,3 +1244,108 @@
   }
   setInterval(report, 1000);
 })();
+
+// ---------- ad cleanup ----------
+// The app cancels requests to ad sites (AdBlocker.kt); this hides what they leave on screen inside
+// the players' frames: empty ad frames, banners and pictures from ad sites, links to ad sites, and
+// invisible full-screen links laid over the video to catch the first click. The video, the
+// player's own controls and anything from the player's own site are never touched.
+(() => {
+  if (window.__marqueeAdCleanup || window === window.top) return;
+  window.__marqueeAdCleanup = 1;
+  const bridge = window.MarqueeNative;
+  if (!bridge || typeof bridge.isAdHost !== 'function') return; // older app: network blocking only
+
+  const verdicts = new Map();
+  const hostOf = (raw) => {
+    if (!raw || typeof raw !== 'string') return '';
+    try {
+      const u = new URL(raw, location.href);
+      return /^https?:$/.test(u.protocol) ? u.hostname.toLowerCase() : '';
+    } catch (e) {
+      return '';
+    }
+  };
+  const isAdHost = (host) => {
+    if (!host || host === location.hostname) return false;
+    if (!verdicts.has(host)) {
+      let v = false;
+      try {
+        v = Boolean(bridge.isAdHost(host));
+      } catch (e) {}
+      verdicts.set(host, v);
+    }
+    return verdicts.get(host);
+  };
+  const hasVideo = (el) => el.tagName === 'VIDEO' || Boolean(el.querySelector && el.querySelector('video'));
+  const hide = (el) => {
+    if (el.hasAttribute('data-mq-ad') || hasVideo(el)) return;
+    el.setAttribute('data-mq-ad', '1');
+    el.style.setProperty('display', 'none', 'important');
+  };
+  const coversScreen = (el) => {
+    const r = el.getBoundingClientRect();
+    const vw = window.innerWidth || 1;
+    const vh = window.innerHeight || 1;
+    const w = Math.max(0, Math.min(r.right, vw) - Math.max(r.left, 0));
+    const h = Math.max(0, Math.min(r.bottom, vh) - Math.max(r.top, 0));
+    return w * h >= vw * vh * 0.6;
+  };
+  const looksEmpty = (el) => {
+    if ((el.textContent || '').trim().length > 0) return false;
+    return !el.querySelector('img,svg,canvas,picture,button,input');
+  };
+
+  const sweep = () => {
+    if (!document.body) return;
+    // Frames, pictures and embeds from ad sites
+    for (const el of document.querySelectorAll('iframe[src],img[src],embed[src],object[data]')) {
+      if (el.hasAttribute('data-mq-ad')) continue;
+      if (isAdHost(hostOf(el.getAttribute('src') || el.getAttribute('data')))) {
+        const link = el.parentElement && el.parentElement.closest('a[href]');
+        hide(link && !hasVideo(link) ? link : el);
+      }
+    }
+    for (const a of document.querySelectorAll('a[href]')) {
+      if (a.hasAttribute('data-mq-ad') || a.hasAttribute('data-mq-pass')) continue;
+      const host = hostOf(a.getAttribute('href'));
+      if (!host || host === location.hostname) continue;
+      // Links to ad sites (banners, "you won" boxes)
+      if (isAdHost(host)) {
+        hide(a);
+        continue;
+      }
+      // An invisible link over most of the screen, leading to another site: a first-click trap
+      if (!hasVideo(a) && looksEmpty(a) && coversScreen(a)) {
+        a.setAttribute('data-mq-pass', '1');
+        a.style.setProperty('pointer-events', 'none', 'important');
+      }
+    }
+  };
+
+  let queued = false;
+  const queue = () => {
+    if (queued) return;
+    queued = true;
+    setTimeout(() => {
+      queued = false;
+      try {
+        sweep();
+      } catch (e) {}
+    }, 250);
+  };
+  const start = () => {
+    queue();
+    try {
+      new MutationObserver(queue).observe(document.documentElement, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['src', 'href', 'data'],
+      });
+    } catch (e) {}
+    setInterval(queue, 2000);
+  };
+  if (document.documentElement) start();
+  else document.addEventListener('DOMContentLoaded', start, { once: true });
+})();

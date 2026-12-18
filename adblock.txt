@@ -1,0 +1,13 @@
+# Marquee app ad blocking: your own list.
+# The Fire TV / Android app reads this file from the main branch every few hours
+# (or right away with Menu > Ad Blocking > Update ad lists now). Editing it needs no new APK
+# and no site redeploy.
+#
+# One site per line. A site also covers everything under it (ads.example.com is covered by example.com).
+#   badsite.com            block it
+#   allow goodsite.com     never block it (use this if blocking broke a server's video)
+# Lines starting with # are notes.
+#
+# The app already blocks the common ad, pop-up and adult ad networks, plus a public list of ~90,000 ad sites.
+# Add here what still gets through: Menu > Ad Blocking > "Sites the servers loaded" shows candidates.
+
