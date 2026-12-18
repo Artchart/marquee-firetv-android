@@ -38,7 +38,7 @@ export function RowSkeleton({ count = 7 }: { count?: number }) {
 
 export function GridSkeleton({ count = 12 }: { count?: number }) {
   return (
-    <div className="tv-grid-skeleton grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4 sm:gap-5">
+    <div data-tv-loading="true" className="tv-grid-skeleton grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4 sm:gap-5">
       {Array.from({ length: count }).map((_, idx) => (
         <div key={idx} className="animate-pulse">
           <div className="aspect-[2/3] w-full rounded-xl bg-[#16161C]" />

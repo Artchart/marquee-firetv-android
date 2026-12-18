@@ -269,7 +269,6 @@ export function BrowseCategoryPage({
         <button
           type="button"
           onClick={onBack}
-          data-tv-autofocus="true"
           className="min-h-[44px] px-4 py-2 rounded-lg bg-white/8 hover:bg-white/15 border border-white/10 text-sm font-medium text-zinc-200 inline-flex items-center gap-2 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E50914]"
         >
           <ArrowLeft className="w-4 h-4 shrink-0" />
@@ -527,7 +526,7 @@ export function BrowseCategoryPage({
             ref={gridRef}
             className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4 sm:gap-5"
           >
-            {filteredItems.map((item) => (
+            {filteredItems.map((item, index) => (
               <MovieCard
                 key={`${item.mediaType}-${item.id}`}
                 id={item.id}
@@ -541,6 +540,7 @@ export function BrowseCategoryPage({
                 onPlay={() => onPlayMedia(item)}
                 onToggleWatchlist={() => onToggleWatchlist(item)}
                 fluid
+                autoFocusTv={index === 0}
               />
             ))}
           </div>

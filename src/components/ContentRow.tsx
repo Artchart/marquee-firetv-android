@@ -110,6 +110,7 @@ export function ContentRow({
           <div
             ref={scrollerRef}
             data-tv-row="content-row"
+            data-tv-row-name={title}
             className="tv-row-scroller flex gap-3.5 sm:gap-4 overflow-x-auto no-scrollbar scroll-smooth snap-x py-3 px-2 -mx-2"
           >
             {children}

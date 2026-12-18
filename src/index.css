@@ -406,6 +406,39 @@ html[data-tv-device="true"][data-tv-nav="true"] .tv-home-page [data-tv-card="tru
   }
 }
 
+/* TV remote: the highlighted poster grows, with a bright frame, and its name lights up.
+   Rows get enough padding that the larger poster is never clipped or covers its own name. */
+html[data-tv-device="true"][data-tv-nav="true"] [data-tv-card="true"]:focus-within,
+html[data-tv-device="true"][data-tv-nav="true"] .tv-home-page [data-tv-card="true"]:focus-within {
+  scale: none;
+  transform: scale(1.08);
+  border-color: #ffffff !important;
+  outline: 4px solid #ffffff !important;
+  outline-offset: 0;
+  box-shadow: 0 0 0 7px #e50914, 0 14px 28px -6px rgba(0, 0, 0, 0.9) !important;
+}
+
+html[data-tv-device="true"][data-tv-nav="true"] .tv-card-meta {
+  transition: transform 0.2s ease-out;
+}
+
+html[data-tv-device="true"][data-tv-nav="true"] article:focus-within .tv-card-meta {
+  transform: translateY(0.75rem);
+}
+
+html[data-tv-device="true"][data-tv-nav="true"] article:focus-within .tv-card-title {
+  color: #ffffff;
+  font-weight: 800;
+}
+
+html[data-tv-device="true"] .tv-row-scroller,
+html[data-tv-device="true"] .tv-home-page .tv-row-scroller {
+  padding-block: 1rem 1.125rem;
+  padding-inline: 1rem;
+  margin-inline: -1rem;
+  scroll-snap-type: none;
+}
+
 /* 720p 1x TV screens (1200px - 1799px) */
 @media (min-width: 1200px) {
   html[data-tv-device="true"] .tv-navbar .tv-navbar-inner,

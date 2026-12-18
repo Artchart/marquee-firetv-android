@@ -1,4 +1,4 @@
-import { ArrowLeft, Download, Gamepad2, MousePointer, RotateCcw, Shield, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, ChevronDown, Download, Gamepad2, MousePointer, RotateCcw, Shield, ShieldAlert, ShieldCheck } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { getEnabledProviders } from '../providers/adapters';
 import type { ProviderId } from '../providers/types';
@@ -30,6 +30,8 @@ const PROVIDER_COMPATIBILITY_NOTES: Partial<Record<ProviderId, string>> = {
   embedwave: 'Supports Multi HD, Cinesrc, and Videasy 4K server routes.',
   '2embed': 'Standard movie and TV embed player.',
   viduki: 'Retains built-in anti-bot, anti-devtool, and VPN checks unmodified.',
+  vidcore: 'Standard movie and TV embed player via VidCore.',
+  smashystream: 'Standard movie and TV embed player via SmashyStream.',
 };
 
 export function SettingsPage({ onBack }: SettingsPageProps) {
@@ -39,6 +41,9 @@ export function SettingsPage({ onBack }: SettingsPageProps) {
   const rulesetCounts = useMemo(() => countRulesetDomains(ruleset), [ruleset]);
   const envCapabilities = useMemo(() => getShieldEnvironmentCapabilities(), []);
 
+  const canCheckUpdates =
+    typeof window !== 'undefined' && Boolean(window.MarqueeNative?.checkForUpdates);
+  const [showProviderFilters, setShowProviderFilters] = useState(false);
   const [showRulesetEditor, setShowRulesetEditor] = useState(false);
   const [rulesetDraft, setRulesetDraft] = useState('');
   const [rulesetFeedback, setRulesetFeedback] = useState<{
@@ -90,7 +95,7 @@ export function SettingsPage({ onBack }: SettingsPageProps) {
           <button
             type="button"
             onClick={onBack}
-            data-tv-autofocus="true"
+            data-tv-autofocus={canCheckUpdates ? undefined : 'true'}
             className="min-h-[44px] px-4 py-2 rounded-lg bg-white/8 hover:bg-white/15 border border-white/10 text-sm font-medium text-zinc-200 inline-flex items-center gap-2 transition-colors cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E50914]"
           >
             <ArrowLeft className="w-4 h-4 shrink-0" />
@@ -146,6 +151,7 @@ export function SettingsPage({ onBack }: SettingsPageProps) {
               <button
                 type="button"
                 onClick={() => window.MarqueeNative?.checkForUpdates?.()}
+                data-tv-autofocus="true"
                 className="min-h-[44px] px-5 py-2.5 rounded-xl bg-[#E50914] hover:bg-[#F40A17] text-white text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <Download className="w-4 h-4" />
@@ -501,7 +507,7 @@ export function SettingsPage({ onBack }: SettingsPageProps) {
 
       {/* Per-Provider Compatibility & Exceptions */}
       <section className="rounded-2xl bg-[#111116] border border-white/8 p-5 sm:p-7 mb-6">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-5 border-b border-white/8">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <h2 className="font-display text-lg font-bold text-white">
               Provider Compatibility Exceptions ({enabledProviders.length} Providers)
@@ -511,8 +517,22 @@ export function SettingsPage({ onBack }: SettingsPageProps) {
               off ROCKY Shield globally.
             </p>
           </div>
-          {customExceptionCount > 0 && (
-            <div data-tv-row="shield-reset-exceptions" className="shrink-0">
+          <div
+            data-tv-row="shield-reset-exceptions"
+            className="flex flex-wrap items-center gap-2.5 shrink-0"
+          >
+            <button
+              type="button"
+              aria-expanded={showProviderFilters}
+              onClick={() => setShowProviderFilters((open) => !open)}
+              className="min-h-[44px] px-4 py-2 rounded-lg bg-white/8 hover:bg-white/15 border border-white/10 text-xs sm:text-sm font-medium text-zinc-200 inline-flex items-center gap-2 transition-colors whitespace-nowrap cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E50914]"
+            >
+              <span>{showProviderFilters ? 'Hide Filters' : 'Show Filters'}</span>
+              <ChevronDown
+                className={`w-4 h-4 shrink-0 transition-transform ${showProviderFilters ? 'rotate-180' : ''}`}
+              />
+            </button>
+            {customExceptionCount > 0 && (
               <button
                 type="button"
                 onClick={resetAllProviderPolicies}
@@ -520,11 +540,12 @@ export function SettingsPage({ onBack }: SettingsPageProps) {
               >
                 Reset All Exceptions ({customExceptionCount})
               </button>
-            </div>
-          )}
+            )}
+          </div>
         </div>
 
-        <div className="divide-y divide-white/8">
+        {showProviderFilters && (
+        <div className="mt-5 border-t border-white/8 divide-y divide-white/8">
           {enabledProviders.map((provider) => {
             const policy = getProviderPolicy(settings, provider.id);
             const isCustomized = !policy.popupGuard || !policy.adBlocking;
@@ -602,6 +623,7 @@ export function SettingsPage({ onBack }: SettingsPageProps) {
             );
           })}
         </div>
+        )}
       </section>
 
       {/* Honest Browser & Device Boundary Note */}
