@@ -30,6 +30,7 @@ const PROVIDER_COMPATIBILITY_NOTES: Partial<Record<ProviderId, string>> = {
   embedwave: 'Supports Multi HD, Cinesrc, and Videasy 4K server routes.',
   '2embed': 'Standard movie and TV embed player.',
   viduki: 'Retains built-in anti-bot, anti-devtool, and VPN checks unmodified.',
+  vidcore: 'Standard movie and TV embed player via VidCore.',
   smashystream: 'Standard movie and TV embed player via SmashyStream.',
 };
 

@@ -456,6 +456,42 @@ const vidukiAdapter: VideoProviderAdapter = {
   },
 };
 
+const vidcoreAdapter: VideoProviderAdapter = {
+  id: 'vidcore',
+  name: 'VidCore',
+  enabled: true,
+  status: 'enabled',
+  statusLabel: 'Active',
+  supportedTypes: ['movie', 'tv'],
+  allowedOrigin: 'https://vidcore.org',
+  supportsProgressTracking: false,
+  audioCapabilities: {
+    hasNativeAudioMenu: true,
+    exposesAudioTracksApi: false,
+    exposesSeparateSourcesApi: false,
+    supportsResumeOnSwitch: false,
+  },
+  embedConfig: DEFAULT_EMBED_CONFIG,
+  resolveMovieUrl: (tmdbId) => {
+    if (!isValidPositiveInt(tmdbId)) {
+      return { ok: false, error: 'Invalid TMDB movie ID.' };
+    }
+    return validateApprovedUrl(
+      `https://vidcore.org/embed/movie/${tmdbId}`,
+      'https://vidcore.org'
+    );
+  },
+  resolveTvUrl: (tmdbId, season, episode) => {
+    if (!isValidPositiveInt(tmdbId) || !isValidPositiveInt(season) || !isValidPositiveInt(episode)) {
+      return { ok: false, error: 'VidCore requires valid positive season and episode numbers.' };
+    }
+    return validateApprovedUrl(
+      `https://vidcore.org/embed/tv/${tmdbId}/${season}/${episode}`,
+      'https://vidcore.org'
+    );
+  },
+};
+
 const smashystreamAdapter: VideoProviderAdapter = {
   id: 'smashystream',
   name: 'SmashyStream',
@@ -505,6 +541,7 @@ export const VIDEO_PROVIDERS: readonly VideoProviderAdapter[] = [
   twoEmbedAdapter,
   vidukiAdapter,
   smashystreamAdapter,
+  vidcoreAdapter,
 ];
 
 export function getEnabledProviders(): VideoProviderAdapter[] {
