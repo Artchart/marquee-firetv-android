@@ -4,6 +4,7 @@ import {
   ACCESS_LOCKED_EVENT,
   checkAccessCode,
   getAccessCode,
+  lockedMessage,
   setAccessCode,
 } from '../services/access';
 import { openKeyboardFor } from '../hooks/useTvNavigation';
@@ -40,7 +41,7 @@ export function AccessGate({ children }: { children: ReactNode }) {
       } else if (result.status === 'throttled') {
         lock(result.message);
       } else {
-        lock(saved ? 'Your access code is no longer valid.' : '');
+        lock(result.code.startsWith('DEVICE_') ? result.message : lockedMessage(result.code));
       }
     });
     return () => {
@@ -50,8 +51,8 @@ export function AccessGate({ children }: { children: ReactNode }) {
 
   // Any API call the server refuses locks the app straight away.
   useEffect(() => {
-    const onLocked = () => {
-      lock(getAccessCode() ? 'Your access code is no longer valid.' : '');
+    const onLocked = (e: Event) => {
+      lock(lockedMessage(String((e as CustomEvent<{ reason?: string }>).detail?.reason ?? '')));
     };
     window.addEventListener(ACCESS_LOCKED_EVENT, onLocked);
     return () => window.removeEventListener(ACCESS_LOCKED_EVENT, onLocked);
@@ -63,7 +64,7 @@ export function AccessGate({ children }: { children: ReactNode }) {
     const recheck = () => {
       checkAccessCode(getAccessCode()).then((result) => {
         if (result.status === 'denied') {
-          lock(getAccessCode() ? 'Your access code is no longer valid.' : '');
+          lock(result.code.startsWith('DEVICE_') ? result.message : lockedMessage(result.code));
         }
       });
     };
@@ -131,7 +132,7 @@ function AccessCodeScreen({
     if (!trimmed || busy) return;
     setBusy(true);
     setMessage('Checking…');
-    const result = await checkAccessCode(trimmed);
+    const result = await checkAccessCode(trimmed, true);
     setBusy(false);
     if (result.status === 'ok') {
       onUnlocked(trimmed);

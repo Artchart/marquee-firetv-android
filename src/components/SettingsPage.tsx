@@ -15,6 +15,7 @@ import {
   useMarqueeShield,
 } from '../shield/storage';
 import { useRemoteControlMode } from '../utils/remoteControlMode';
+import { AccessDevicesSection } from './AccessDevicesSection';
 import { clearYouTubeHistory, getWatchedYouTube, getYouTubeInterests } from '../utils/youtubeHistory';
 
 // Settings → YouTube: the searches and watched videos that pick the "YouTube" row
@@ -208,6 +209,8 @@ export function SettingsPage({ onBack }: SettingsPageProps) {
       )}
 
       <YouTubeHistorySection />
+
+      <AccessDevicesSection />
 
       {/* Remote Control Mode (Button Mode / Mouse Mode) */}
       <section className="rounded-2xl bg-[#111116] border border-white/8 p-5 sm:p-7 mb-6">

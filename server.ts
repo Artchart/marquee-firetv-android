@@ -172,8 +172,14 @@ const ACCESS_MAX_FAILURES = 10;
 const ACCESS_PAUSE_MS = 30 * 1000;
 const ACCESS_FAIL_FORGET_MS = 10 * 60 * 1000;
 
+interface AccessEntry {
+  name: string;
+  limit: number | null; // TVs allowed (null: the default; 0: no limit)
+  owner?: boolean;
+}
+
 interface AccessListState {
-  codes: Map<string, string>;
+  codes: Map<string, AccessEntry>;
   loadedAt: number;
   lastAttemptAt: number;
   loading: Promise<void> | null;
@@ -218,15 +224,21 @@ function isAccessControlEnabled(): boolean {
   );
 }
 
-function parseAccessList(text: string, into: Map<string, string>): void {
+// "name code" or "name code 3" (3 = how many TVs; codes are 4+ characters, so a 1-2 digit
+// number at the end is always the limit)
+function parseAccessList(text: string, into: Map<string, AccessEntry>): void {
   for (const rawLine of text.split(/[\r\n,]+/)) {
     const line = rawLine.trim();
     if (!line || line.startsWith('#')) continue;
     const parts = line.split(/\s+/);
+    let limit: number | null = null;
+    if (parts.length >= 2 && /^\d{1,2}$/.test(parts[parts.length - 1])) {
+      limit = Number(parts.pop());
+    }
     const code = normalizeAccessCode(parts[parts.length - 1]);
     if (code.length < 4) continue;
     const name = parts.slice(0, -1).join(' ') || 'friend';
-    into.set(code, name);
+    into.set(code, { name, limit });
   }
 }
 
@@ -269,7 +281,11 @@ async function fetchRemoteAccessListOnce(token: string): Promise<string> {
       const gist = (await res.json()) as {
         files?: Record<string, { content?: string; truncated?: boolean; raw_url?: string }>;
       };
-      const files = Object.values(gist.files || {});
+      const devicesFile = gist.files?.[DEVICES_FILE];
+      lastFetchedDevicesText = devicesFile ? devicesFile.content ?? '' : null;
+      const files = Object.entries(gist.files || {})
+        .filter(([fileName]) => fileName !== DEVICES_FILE)
+        .map(([, f]) => f);
       if (files.length === 0) throw new Error('Gist has no files');
       return files.map((f) => f.content || '').join('\n');
     }
@@ -297,9 +313,13 @@ async function fetchRemoteAccessListOnce(token: string): Promise<string> {
 async function reloadAccessList(): Promise<void> {
   accessList.lastAttemptAt = Date.now();
   try {
-    const codes = new Map<string, string>();
+    const codes = new Map<string, AccessEntry>();
     parseAccessList(await fetchRemoteAccessListText(), codes);
     accessList.codes = codes;
+    if (lastFetchedDevicesText !== undefined) {
+      deviceStore = mergeDeviceStores(deviceStore, parseDeviceStore(lastFetchedDevicesText));
+      deviceStatus.loadedFromGist = true;
+    }
     accessList.loadedAt = Date.now();
     accessList.everLoaded = true;
     accessList.lastError = '';
@@ -324,19 +344,19 @@ async function ensureAccessListFresh(): Promise<void> {
   }
 }
 
-async function lookupAccessCode(rawCode: unknown): Promise<string | null> {
+async function lookupAccessCode(rawCode: unknown): Promise<AccessEntry | null> {
   const code = normalizeAccessCode(rawCode);
   if (!code) return null;
 
   const owner = normalizeAccessCode(envValue('OWNER_ACCESS_CODE'));
-  if (owner && code === owner) return 'owner';
+  if (owner && code === owner) return { name: 'owner', limit: 0, owner: true };
 
   const fixed = envValue('ACCESS_CODES');
   if (fixed) {
-    const fixedCodes = new Map<string, string>();
+    const fixedCodes = new Map<string, AccessEntry>();
     parseAccessList(fixed, fixedCodes);
-    const name = fixedCodes.get(code);
-    if (name) return name;
+    const fixedEntry = fixedCodes.get(code);
+    if (fixedEntry) return fixedEntry;
   }
 
   await ensureAccessListFresh();
@@ -397,10 +417,276 @@ function recordAccessFailure(ip: string, code: string): void {
 }
 
 type AccessResult =
-  | { ok: true; name: string }
+  | { ok: true; name: string; owner?: boolean }
   | { ok: false; status: number; code: string; error: string };
 
-async function checkAccess(req: Request, rawCode: unknown): Promise<AccessResult> {
+// ---------------------------------------------------------------------------
+// How many TVs each access code may be used on.
+//
+// Each TV (or phone / laptop browser) sends an ID in "x-marquee-device": the Fire TV's own fixed
+// ID inside the app (it stays the same after a reinstall), else a random ID saved in the browser.
+// A code works on its first N devices (N: a number after the code in the gist, e.g.
+// "rahul 771204 3", else ACCESS_DEVICE_LIMIT, else 2; 0 = no limit). The owner code has no limit.
+// A device not seen for 30 days gives its slot back. The owner can remove a device in Settings;
+// that device is then asked for the code again.
+//
+// The list is kept in the same gist, as the file "marquee-devices.json", so it survives restarts
+// and Deploys. Writing it needs ACCESS_LIST_TOKEN with gist permission. If saving fails, limits
+// pause (nobody is locked out) until it works again; /api/health shows the state.
+// ---------------------------------------------------------------------------
+
+const DEVICES_FILE = 'marquee-devices.json';
+const DEVICE_HEADER = 'x-marquee-device';
+const DEVICE_NAME_HEADER = 'x-marquee-device-name';
+const DEVICE_PREV_HEADER = 'x-marquee-device-prev';
+const DEVICE_FORGET_MS = 30 * 24 * 60 * 60 * 1000;
+const DEVICE_SEEN_SAVE_MS = 12 * 60 * 60 * 1000;
+const DEVICE_REMOVED_KEEP_MS = 60 * 24 * 60 * 60 * 1000;
+const DEVICE_SAVE_DELAY_MS = 2000;
+
+interface DeviceRecord {
+  id: string;
+  name: string;
+  firstAt: number;
+  lastAt: number;
+}
+
+interface DeviceStore {
+  codes: Record<string, DeviceRecord[]>;
+  // "CODE|deviceId" -> when it was removed (that device must type the code again)
+  removed: Record<string, number>;
+}
+
+let deviceStore: DeviceStore = { codes: {}, removed: {} };
+const deviceStatus = {
+  loadedFromGist: false,
+  lastSaveOk: null as boolean | null,
+  lastSaveError: '',
+  lastSavedAt: 0,
+  saveTimer: null as ReturnType<typeof setTimeout> | null,
+  saving: null as Promise<void> | null,
+};
+// The devices file as last read with the access list (undefined: not read yet, null: no file)
+let lastFetchedDevicesText: string | null | undefined;
+
+function defaultDeviceLimit(): number {
+  const raw = envValue('ACCESS_DEVICE_LIMIT');
+  const n = Number(raw);
+  return raw && Number.isInteger(n) && n >= 0 ? n : 2;
+}
+
+function cleanDeviceId(raw: unknown): string {
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{8,80}$/.test(value) ? value : '';
+}
+
+function cleanDeviceName(raw: unknown): string {
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  if (typeof value !== 'string' || !value) return '';
+  let text = value;
+  try {
+    text = decodeURIComponent(value);
+  } catch {
+    // keep as sent
+  }
+  return text.replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, 60);
+}
+
+function parseDeviceStore(text: string | null | undefined): DeviceStore {
+  const out: DeviceStore = { codes: {}, removed: {} };
+  if (!text) return out;
+  try {
+    const data = JSON.parse(text) as Partial<DeviceStore>;
+    for (const [code, list] of Object.entries(data.codes || {})) {
+      if (!Array.isArray(list)) continue;
+      const clean = list.filter(
+        (d): d is DeviceRecord =>
+          Boolean(d) && typeof d.id === 'string' && typeof d.lastAt === 'number' && typeof d.firstAt === 'number'
+      );
+      if (clean.length) out.codes[code] = clean.map((d) => ({ ...d, name: String(d.name || '') }));
+    }
+    for (const [key, at] of Object.entries(data.removed || {})) {
+      if (typeof at === 'number') out.removed[key] = at;
+    }
+  } catch {
+    // A broken file counts as empty; the next save writes a good one
+  }
+  return out;
+}
+
+/** Both lists together: newest details win; removed and long-unused devices drop out */
+function mergeDeviceStores(a: DeviceStore, b: DeviceStore): DeviceStore {
+  const now = Date.now();
+  const removed: Record<string, number> = {};
+  for (const src of [a.removed, b.removed]) {
+    for (const [key, at] of Object.entries(src)) {
+      if (now - at < DEVICE_REMOVED_KEEP_MS) removed[key] = Math.max(removed[key] ?? 0, at);
+    }
+  }
+  const codes: Record<string, DeviceRecord[]> = {};
+  for (const code of new Set([...Object.keys(a.codes), ...Object.keys(b.codes)])) {
+    const byId = new Map<string, DeviceRecord>();
+    for (const d of [...(a.codes[code] ?? []), ...(b.codes[code] ?? [])]) {
+      const prev = byId.get(d.id);
+      if (!prev) {
+        byId.set(d.id, { ...d });
+      } else {
+        byId.set(d.id, {
+          id: d.id,
+          name: d.lastAt >= prev.lastAt ? d.name || prev.name : prev.name || d.name,
+          firstAt: Math.min(prev.firstAt, d.firstAt),
+          lastAt: Math.max(prev.lastAt, d.lastAt),
+        });
+      }
+    }
+    const list = Array.from(byId.values()).filter((d) => {
+      if (now - d.lastAt > DEVICE_FORGET_MS) return false;
+      const removedAt = removed[`${code}|${d.id}`];
+      return !removedAt || d.lastAt > removedAt; // signed in again after being removed
+    });
+    if (list.length) codes[code] = list.sort((x, y) => x.firstAt - y.firstAt);
+  }
+  return { codes, removed };
+}
+
+/** Limits apply while the list can be saved (else they pause, so nobody is locked out) */
+function deviceLimitsActive(): boolean {
+  return Boolean(getAccessGistId()) && deviceStatus.lastSaveOk !== false;
+}
+
+function activeDevices(code: string): DeviceRecord[] {
+  const now = Date.now();
+  const list = (deviceStore.codes[code] ?? []).filter((d) => now - d.lastAt <= DEVICE_FORGET_MS);
+  deviceStore.codes[code] = list;
+  return list;
+}
+
+function scheduleDeviceSave(): void {
+  if (!getAccessGistId()) return;
+  if (deviceStatus.saveTimer) return;
+  deviceStatus.saveTimer = setTimeout(() => {
+    deviceStatus.saveTimer = null;
+    const run = () => saveDevicesToGist();
+    deviceStatus.saving = (deviceStatus.saving ? deviceStatus.saving.then(run, run) : run()).finally(() => {
+      deviceStatus.saving = null;
+    });
+  }, DEVICE_SAVE_DELAY_MS);
+}
+
+async function saveDevicesToGist(): Promise<void> {
+  const gistId = getAccessGistId();
+  const token = envValue('ACCESS_LIST_TOKEN');
+  if (!gistId) return;
+  if (!token) {
+    deviceStatus.lastSaveOk = false;
+    deviceStatus.lastSaveError = 'ACCESS_LIST_TOKEN is not set, so the TV list cannot be saved';
+    return;
+  }
+  const headers = {
+    'User-Agent': 'marquee-access-check',
+    'X-GitHub-Api-Version': '2022-11-28',
+    Accept: 'application/vnd.github+json',
+    Authorization: `Bearer ${token}`,
+  };
+  try {
+    // Read the latest saved list first (another server copy may have added TVs), then merge
+    const current = await fetch(`https://api.github.com/gists/${encodeURIComponent(gistId)}`, {
+      headers,
+      signal: AbortSignal.timeout(8000),
+    });
+    if (current.ok) {
+      const gist = (await current.json()) as { files?: Record<string, { content?: string }> };
+      deviceStore = mergeDeviceStores(deviceStore, parseDeviceStore(gist.files?.[DEVICES_FILE]?.content));
+    }
+    const res = await fetch(`https://api.github.com/gists/${encodeURIComponent(gistId)}`, {
+      method: 'PATCH',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        files: { [DEVICES_FILE]: { content: JSON.stringify(deviceStore, null, 1) } },
+      }),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) {
+      throw new Error(
+        res.status === 403 || res.status === 404
+          ? `GitHub refused to save the TV list (HTTP ${res.status}): the token needs gist permission`
+          : `GitHub refused to save the TV list (HTTP ${res.status})`
+      );
+    }
+    deviceStatus.lastSaveOk = true;
+    deviceStatus.lastSaveError = '';
+    deviceStatus.lastSavedAt = Date.now();
+  } catch (err) {
+    deviceStatus.lastSaveOk = false;
+    deviceStatus.lastSaveError = err instanceof Error ? err.message : String(err);
+    console.warn('Saving the TV list failed:', deviceStatus.lastSaveError);
+  }
+}
+
+/** null: this device may use the code. Otherwise why not. */
+function checkDeviceForCode(
+  req: Request,
+  code: string,
+  entry: AccessEntry,
+  typed: boolean
+): AccessResult | null {
+  if (entry.owner) return null;
+  const limit = entry.limit ?? defaultDeviceLimit();
+  if (limit === 0) return null;
+  const id = cleanDeviceId(req.headers[DEVICE_HEADER]);
+  if (!id) return null; // very old pages don't send one: not counted
+  const now = Date.now();
+  const name = cleanDeviceName(req.headers[DEVICE_NAME_HEADER]);
+  const list = activeDevices(code);
+  let record = list.find((d) => d.id === id);
+
+  // After the app update a TV changes from its browser ID to its fixed app ID: same slot
+  if (!record) {
+    const prev = cleanDeviceId(req.headers[DEVICE_PREV_HEADER]);
+    const old = prev ? list.find((d) => d.id === prev) : undefined;
+    if (old) {
+      old.id = id;
+      record = old;
+      scheduleDeviceSave();
+    }
+  }
+
+  if (record) {
+    if (name && record.name !== name) {
+      record.name = name;
+      scheduleDeviceSave();
+    }
+    if (now - record.lastAt > DEVICE_SEEN_SAVE_MS) scheduleDeviceSave();
+    record.lastAt = now;
+    return null;
+  }
+
+  const removedKey = `${code}|${id}`;
+  if (deviceStore.removed[removedKey] && !typed) {
+    return {
+      ok: false,
+      status: 401,
+      code: 'DEVICE_REMOVED',
+      error: 'This TV was removed from this access code. Type the code again to use it here.',
+    };
+  }
+  if (list.length >= limit && deviceLimitsActive()) {
+    return {
+      ok: false,
+      status: 401,
+      code: 'DEVICE_LIMIT',
+      error: `This code is already used on ${limit} TV${limit === 1 ? '' : 's'}. Ask for a new code.`,
+    };
+  }
+  delete deviceStore.removed[removedKey];
+  list.push({ id, name: name || 'Unknown device', firstAt: now, lastAt: now });
+  deviceStore.codes[code] = list;
+  scheduleDeviceSave();
+  return null;
+}
+
+// typed: the code was just typed on the code screen (not the one saved on the device)
+async function checkAccess(req: Request, rawCode: unknown, typed = false): Promise<AccessResult> {
   if (!isAccessControlEnabled()) return { ok: true, name: 'open' };
   const ip = clientAddress(req);
   // During the short pause codes are not looked at, so guessing gets nowhere
@@ -417,10 +703,12 @@ async function checkAccess(req: Request, rawCode: unknown): Promise<AccessResult
   if (!code) {
     return { ok: false, status: 401, code: 'ACCESS_REQUIRED', error: 'An access code is required.' };
   }
-  const name = await lookupAccessCode(code);
-  if (name) {
+  const entry = await lookupAccessCode(code);
+  if (entry) {
     accessFailures.delete(ip);
-    return { ok: true, name };
+    const refused = checkDeviceForCode(req, code, entry, typed);
+    if (refused) return refused;
+    return { ok: true, name: entry.name, owner: entry.owner };
   }
   recordAccessFailure(ip, code);
   return { ok: false, status: 401, code: 'ACCESS_DENIED', error: 'This access code is not valid.' };
@@ -648,6 +936,16 @@ async function startServer(): Promise<void> {
           ? Math.round((Date.now() - accessList.lastAttemptAt) / 1000)
           : null,
         lastError: accessList.lastError || null,
+        tvLimits: {
+          defaultLimit: defaultDeviceLimit(),
+          active: deviceLimitsActive(),
+          listReadFromGist: deviceStatus.loadedFromGist,
+          canSave: deviceStatus.lastSaveOk,
+          lastSavedSecondsAgo: deviceStatus.lastSavedAt
+            ? Math.round((Date.now() - deviceStatus.lastSavedAt) / 1000)
+            : null,
+          saveError: deviceStatus.lastSaveError || null,
+        },
       },
       youtube: {
         lastOkSecondsAgo: youTubeStatus.lastOkAt ? Math.round((Date.now() - youTubeStatus.lastOkAt) / 1000) : null,
@@ -661,13 +959,65 @@ async function startServer(): Promise<void> {
 
   // Lets the app ask "is my saved code still good?" and check a newly typed one.
   app.post('/api/access/check', async (req: Request, res: Response) => {
-    const body = (req.body || {}) as { code?: unknown };
-    const result = await checkAccess(req, body.code ?? req.headers[ACCESS_HEADER]);
+    const body = (req.body || {}) as { code?: unknown; typed?: unknown };
+    const result = await checkAccess(req, body.code ?? req.headers[ACCESS_HEADER], body.typed === true);
     if (result.ok) {
-      res.json({ ok: true, required: isAccessControlEnabled(), name: result.name });
+      res.json({ ok: true, required: isAccessControlEnabled(), name: result.name, owner: Boolean(result.owner) });
     } else {
       res.status(result.status).json({ ok: false, code: result.code, error: result.error });
     }
+  });
+
+  const requireOwner = async (req: Request, res: Response): Promise<boolean> => {
+    const result = await checkAccess(req, req.headers[ACCESS_HEADER]);
+    if (result.ok && result.owner) return true;
+    res.status(403).json({ code: 'OWNER_ONLY', error: 'Only the owner code can see this.' });
+    return false;
+  };
+
+  app.get('/api/access/devices', async (req: Request, res: Response) => {
+    if (!(await requireOwner(req, res))) return;
+    await ensureAccessListFresh().catch(() => undefined);
+    const thisDevice = cleanDeviceId(req.headers[DEVICE_HEADER]);
+    const entries = new Map<string, AccessEntry>();
+    const fixed = envValue('ACCESS_CODES');
+    if (fixed) parseAccessList(fixed, entries);
+    for (const [code, entry] of accessList.codes) entries.set(code, entry);
+    const people = Array.from(entries.entries()).map(([code, entry]) => ({
+      name: entry.name,
+      code,
+      limit: entry.limit ?? defaultDeviceLimit(),
+      devices: activeDevices(code).map((d) => ({
+        id: d.id,
+        name: d.name,
+        firstAt: d.firstAt,
+        lastAt: d.lastAt,
+        thisDevice: d.id === thisDevice,
+      })),
+    }));
+    res.json({
+      people,
+      defaultLimit: defaultDeviceLimit(),
+      forgetDays: Math.round(DEVICE_FORGET_MS / (24 * 60 * 60 * 1000)),
+      limitsActive: deviceLimitsActive(),
+      saveError: deviceStatus.lastSaveError || null,
+    });
+  });
+
+  app.post('/api/access/devices/remove', async (req: Request, res: Response) => {
+    if (!(await requireOwner(req, res))) return;
+    const body = (req.body || {}) as { code?: unknown; id?: unknown };
+    const code = normalizeAccessCode(body.code);
+    const id = cleanDeviceId(body.id);
+    const list = code ? deviceStore.codes[code] ?? [] : [];
+    if (!code || !id || !list.some((d) => d.id === id)) {
+      res.status(404).json({ code: 'NOT_FOUND', error: 'That TV is not on this code.' });
+      return;
+    }
+    deviceStore.codes[code] = list.filter((d) => d.id !== id);
+    deviceStore.removed[`${code}|${id}`] = Date.now();
+    scheduleDeviceSave();
+    res.json({ ok: true });
   });
 
   const requireAccess = async (req: Request, res: Response, next: () => void) => {
