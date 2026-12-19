@@ -60,6 +60,10 @@ export function routeToUrl(route: AppRoute): string {
       return `/watch/movie/${route.id}`;
     case 'watch-tv':
       return `/watch/tv/${route.id}/${route.season}/${route.episode}`;
+    case 'youtube':
+      return route.query.trim() ? `/youtube?q=${encodeURIComponent(route.query.trim())}` : '/youtube';
+    case 'watch-youtube':
+      return `/watch/youtube/${route.videoId}`;
     case 'settings':
       return '/settings';
   }
@@ -76,6 +80,12 @@ export function parseUrlToRoute(pathname: string, search: string): AppRoute {
   if (cleanPath === '/continue-watching') return { view: 'continue-watching' };
   if (cleanPath === '/my-list') return { view: 'my-list' };
   if (cleanPath === '/settings') return { view: 'settings' };
+  if (cleanPath === '/youtube') return { view: 'youtube', query: params.get('q') || '' };
+
+  const watchYouTubeMatch = cleanPath.match(/^\/watch\/youtube\/([\w-]{11})$/);
+  if (watchYouTubeMatch) {
+    return { view: 'watch-youtube', videoId: watchYouTubeMatch[1] };
+  }
 
   const browseMatch = cleanPath.match(/^\/browse\/([a-z-]+)$/);
   if (browseMatch && VALID_BROWSE_CATEGORIES.has(browseMatch[1] as BrowseCategoryId)) {

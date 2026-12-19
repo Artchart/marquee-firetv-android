@@ -8,6 +8,9 @@ import { fetchGenres } from '../services/tmdb';
 import type { Genre, MediaSummary, MediaType } from '../types/media';
 import { EmptyState, ErrorNotice, GridSkeleton, TmdbSetupNotice } from './FeedbackStates';
 import { MovieCard } from './MovieCard';
+import { YouTubeSearchRow } from './YouTubeRows';
+import type { YouTubeVideo } from '../services/youtube';
+import { addYouTubeInterest } from '../utils/youtubeHistory';
 
 interface SearchBarProps {
   query: string;
@@ -16,6 +19,8 @@ interface SearchBarProps {
   onPlayMedia: (item: MediaSummary) => void;
   isInWatchlist: (id: number, type: MediaType) => boolean;
   onToggleWatchlist: (item: MediaSummary) => void;
+  onOpenYouTubeVideo: (video: YouTubeVideo) => void;
+  onOpenYouTubeSearch: (query: string) => void;
 }
 
 type SearchTypeFilter = 'all' | 'movie' | 'tv';
@@ -28,6 +33,8 @@ export function SearchBar({
   onPlayMedia,
   isInWatchlist,
   onToggleWatchlist,
+  onOpenYouTubeVideo,
+  onOpenYouTubeSearch,
 }: SearchBarProps) {
   const inputRef = useRef<HTMLInputElement>(null);
   // Back to the search page: the same filters (the results come back in useSearch)
@@ -346,8 +353,14 @@ export function SearchBar({
                   voteAverage={item.voteAverage}
                   secondaryMeta={formatCardSecondaryMeta(item)}
                   inWatchlist={isInWatchlist(item.id, item.mediaType)}
-                  onSelect={() => onSelectMedia(item)}
-                  onPlay={() => onPlayMedia(item)}
+                  onSelect={() => {
+                    addYouTubeInterest(query);
+                    onSelectMedia(item);
+                  }}
+                  onPlay={() => {
+                    addYouTubeInterest(query);
+                    onPlayMedia(item);
+                  }}
                   onToggleWatchlist={() => onToggleWatchlist(item)}
                   fluid
                 />
@@ -388,6 +401,12 @@ export function SearchBar({
               </div>
             )}
           </>
+        )}
+
+        {query.trim() && !loading && (
+          <div className="tv-search-youtube mt-10 -mx-4 sm:-mx-6 lg:-mx-10">
+            <YouTubeSearchRow query={query} onOpenVideo={onOpenYouTubeVideo} onViewAll={onOpenYouTubeSearch} />
+          </div>
         )}
       </div>
     </div>

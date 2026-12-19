@@ -1,4 +1,4 @@
-import { Bookmark, Clock, Film, Home, Tv } from 'lucide-react';
+import { Bookmark, Clock, Film, Home, Tv, Youtube } from 'lucide-react';
 import type { AppRoute } from '../types/media';
 
 interface MobileNavigationProps {
@@ -15,6 +15,7 @@ const MOBILE_TABS: Array<{
   { label: 'Home', view: 'home', route: { view: 'home' }, icon: Home },
   { label: 'Movies', view: 'movies', route: { view: 'movies' }, icon: Film },
   { label: 'TV Shows', view: 'tv', route: { view: 'tv' }, icon: Tv },
+  { label: 'YouTube', view: 'youtube', route: { view: 'youtube', query: '' }, icon: Youtube },
   { label: 'Continue', view: 'continue-watching', route: { view: 'continue-watching' }, icon: Clock },
   { label: 'My List', view: 'my-list', route: { view: 'my-list' }, icon: Bookmark },
 ];
@@ -26,7 +27,7 @@ export function MobileNavigation({ route, onNavigate }: MobileNavigationProps) {
       data-tv-bottom-nav="true"
       className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#0D0D11]/95 backdrop-blur-md border-t border-white/10"
     >
-      <div data-tv-row="mobile-nav" className="grid grid-cols-5 h-14 items-center">
+      <div data-tv-row="mobile-nav" className="grid grid-cols-6 h-14 items-center">
         {MOBILE_TABS.map((tab) => {
           const Icon = tab.icon;
           const isActive = route.view === tab.view;

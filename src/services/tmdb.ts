@@ -66,7 +66,7 @@ function setClientCached(key: string, data: unknown, ttlMs: number): void {
   clientResponseCache.set(key, { data, expiresAt: Date.now() + ttlMs });
 }
 
-async function apiGet<T>(
+export async function apiGet<T>(
   url: string,
   signal?: AbortSignal,
   cacheTtlMs = DEFAULT_CLIENT_CACHE_TTL_MS

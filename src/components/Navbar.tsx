@@ -14,6 +14,7 @@ const DESKTOP_LINKS: Array<{ label: string; view: AppRoute['view']; route: AppRo
   { label: 'Home', view: 'home', route: { view: 'home' } },
   { label: 'Movies', view: 'movies', route: { view: 'movies' } },
   { label: 'TV Shows', view: 'tv', route: { view: 'tv' } },
+  { label: 'YouTube', view: 'youtube', route: { view: 'youtube', query: '' } },
   { label: 'Continue Watching', view: 'continue-watching', route: { view: 'continue-watching' } },
   { label: 'My List', view: 'my-list', route: { view: 'my-list' } },
   { label: 'Settings', view: 'settings', route: { view: 'settings' } },

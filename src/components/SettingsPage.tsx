@@ -1,4 +1,4 @@
-import { ArrowLeft, ChevronDown, Download, Gamepad2, MousePointer, RotateCcw, Shield, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, Check, ChevronDown, Download, Gamepad2, MousePointer, RotateCcw, Shield, ShieldAlert, ShieldCheck, Youtube } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { getEnabledProviders } from '../providers/adapters';
 import type { ProviderId } from '../providers/types';
@@ -15,6 +15,51 @@ import {
   useMarqueeShield,
 } from '../shield/storage';
 import { useRemoteControlMode } from '../utils/remoteControlMode';
+import { clearYouTubeHistory, getWatchedYouTube, getYouTubeInterests } from '../utils/youtubeHistory';
+
+// Settings → YouTube: the searches and watched videos that pick the "YouTube" row
+function YouTubeHistorySection() {
+  const [counts, setCounts] = useState(() => ({
+    searches: getYouTubeInterests().filter((i) => i.kind === 'search').length,
+    watched: getWatchedYouTube().length,
+  }));
+  const [cleared, setCleared] = useState(false);
+  const empty = counts.searches === 0 && counts.watched === 0;
+  return (
+    <section className="rounded-2xl bg-[#111116] border border-white/8 p-5 sm:p-7 mb-6">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+        <div className="flex items-start gap-3.5">
+          <div className="w-11 h-11 rounded-xl flex items-center justify-center shrink-0 border bg-[#FF0033]/12 border-[#FF0033]/35 text-[#FF4D5E]">
+            <Youtube className="w-5 h-5" />
+          </div>
+          <div>
+            <h2 className="font-display text-lg sm:text-xl font-bold text-white">YouTube Search History</h2>
+            <p className="mt-1 text-sm text-zinc-400 leading-relaxed">
+              The YouTube row picks videos from what you searched and watched on this TV (kept on this TV only).
+              {empty
+                ? ' Nothing saved yet.'
+                : ` Saved: ${counts.searches} search${counts.searches === 1 ? '' : 'es'}, ${counts.watched} watched video${counts.watched === 1 ? '' : 's'}.`}
+            </p>
+          </div>
+        </div>
+        <button
+          type="button"
+          aria-disabled={empty}
+          onClick={() => {
+            if (empty) return;
+            clearYouTubeHistory();
+            setCounts({ searches: 0, watched: 0 });
+            setCleared(true);
+          }}
+          className="min-h-[44px] px-5 py-2.5 rounded-xl bg-white/10 hover:bg-white/15 border border-white/12 text-white text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer aria-disabled:opacity-60 aria-disabled:cursor-default"
+        >
+          {cleared && empty ? <Check className="w-4 h-4" /> : <RotateCcw className="w-4 h-4" />}
+          <span>{cleared && empty ? 'Cleared' : 'Clear Search History'}</span>
+        </button>
+      </div>
+    </section>
+  );
+}
 
 interface SettingsPageProps {
   onBack: () => void;
@@ -161,6 +206,8 @@ export function SettingsPage({ onBack }: SettingsPageProps) {
           </div>
         </section>
       )}
+
+      <YouTubeHistorySection />
 
       {/* Remote Control Mode (Button Mode / Mouse Mode) */}
       <section className="rounded-2xl bg-[#111116] border border-white/8 p-5 sm:p-7 mb-6">

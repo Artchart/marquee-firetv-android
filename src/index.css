@@ -675,3 +675,27 @@ html[data-tv-device="true"] .tv-home-page .tv-row-scroller {
 .tv-indian-band .tv-poster-card-frame:hover {
   border-color: rgba(251, 191, 36, 0.45);
 }
+
+/* YouTube video cards (16:9): wider than posters, on every TV screen size */
+html[data-tv-device="true"] .tv-poster-card.tv-video-card:not(.tv-poster-card--fluid),
+html[data-tv-device="true"] .tv-video-skeleton-card {
+  width: 212px;
+}
+
+html[data-tv-device="true"] .tv-video-card .tv-card-title {
+  white-space: normal;
+}
+
+@media (min-width: 1200px) {
+  html[data-tv-device="true"] .tv-poster-card.tv-video-card:not(.tv-poster-card--fluid),
+  html[data-tv-device="true"] .tv-video-skeleton-card {
+    width: 240px;
+  }
+}
+
+@media (min-width: 1800px) {
+  html[data-tv-device="true"] .tv-poster-card.tv-video-card:not(.tv-poster-card--fluid),
+  html[data-tv-device="true"] .tv-video-skeleton-card {
+    width: clamp(300px, 12vw, 420px);
+  }
+}

@@ -448,6 +448,184 @@ const VALID_SORT_OPTIONS = new Set([
   'vote_count.desc',
 ]);
 
+// ---------------------------------------------------------------------------
+// YouTube search, without an API key.
+//
+// The server asks YouTube the way youtube.com itself does in a browser (its "youtubei" search
+// endpoint) and returns a short list of videos. Nothing here is an official API: if YouTube
+// changes its answers, search stops working until this reader is updated. Videos themselves play
+// in YouTube's normal embedded player, which needs no key.
+//
+// Restricted Mode (YouTube's safe search) is always on. Results are cached so the same search
+// from another TV doesn't ask YouTube again, and repeated identical searches are cheap.
+// ---------------------------------------------------------------------------
+
+const YOUTUBE_SEARCH_URL = 'https://www.youtube.com/youtubei/v1/search?prettyPrint=false';
+// A recent web client version. YouTube accepts older ones for a long time; bump it if search
+// starts failing with HTTP 400.
+const YOUTUBE_CLIENT_VERSION = '2.20251201.01.00';
+const YOUTUBE_USER_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+// Videos only (not channels, playlists or Shorts shelves)
+const YOUTUBE_VIDEOS_ONLY = 'EgIQAQ%3D%3D';
+const YOUTUBE_SEARCH_TTL_MS = 6 * 60 * 60 * 1000;
+const YOUTUBE_TIMEOUT_MS = 10 * 1000;
+
+interface YouTubeVideo {
+  id: string;
+  title: string;
+  channel: string;
+  duration: string; // "12:34", "" for live
+  seconds: number;
+  views: string; // "1.2M views"
+  published: string; // "3 years ago"
+  live: boolean;
+}
+
+class YouTubeError extends Error {
+  status: number;
+  code: string;
+
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+function ytText(node: unknown): string {
+  if (!node || typeof node !== 'object') return '';
+  const n = node as { simpleText?: string; runs?: Array<{ text?: string }> };
+  if (typeof n.simpleText === 'string') return n.simpleText;
+  if (Array.isArray(n.runs)) return n.runs.map((r) => r.text ?? '').join('');
+  return '';
+}
+
+function ytSeconds(duration: string): number {
+  if (!/^\d+(:\d+){0,2}$/.test(duration)) return 0;
+  return duration.split(':').reduce((total, part) => total * 60 + Number(part), 0);
+}
+
+// "1,234,567 views" -> "1.2M views"
+function ytShortViews(raw: string, short: string): string {
+  if (short) return short;
+  const digits = raw.replace(/[^\d]/g, '');
+  if (!digits) return raw;
+  const n = Number(digits);
+  if (n >= 1e9) return `${(n / 1e9).toFixed(1).replace(/\.0$/, '')}B views`;
+  if (n >= 1e6) return `${(n / 1e6).toFixed(1).replace(/\.0$/, '')}M views`;
+  if (n >= 1e3) return `${(n / 1e3).toFixed(1).replace(/\.0$/, '')}K views`;
+  return `${n} views`;
+}
+
+function parseYouTubeVideo(v: Record<string, unknown>): YouTubeVideo | null {
+  const id = typeof v.videoId === 'string' ? v.videoId : '';
+  if (!/^[\w-]{11}$/.test(id)) return null;
+  if (v.upcomingEventData) return null; // scheduled premieres can't play yet
+  const badges = Array.isArray(v.badges) ? v.badges : [];
+  const badgeLabels = badges.map((b) => String((b as { metadataBadgeRenderer?: { label?: string; style?: string } })
+    .metadataBadgeRenderer?.style ?? '')).join(' ');
+  const duration = ytText(v.lengthText);
+  const live = !duration && /LIVE/i.test(badgeLabels + ' ' + ytText(v.viewCountText));
+  if (!duration && !live) return null;
+  const title = ytText(v.title).trim();
+  if (!title) return null;
+  return {
+    id,
+    title,
+    channel: ytText(v.ownerText) || ytText(v.longBylineText),
+    duration,
+    seconds: ytSeconds(duration),
+    views: ytShortViews(ytText(v.viewCountText), ytText(v.shortViewCountText)),
+    published: ytText(v.publishedTimeText),
+    live,
+  };
+}
+
+// Walks YouTube's answer for videos and the "more results" token, skipping the filter chips
+// (their tokens are for other searches).
+function collectYouTubeResults(data: unknown): { videos: YouTubeVideo[]; continuation: string | null } {
+  const videos: YouTubeVideo[] = [];
+  const seen = new Set<string>();
+  let continuation: string | null = null;
+  const walk = (node: unknown, depth: number) => {
+    if (!node || typeof node !== 'object' || depth > 40) return;
+    for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
+      if (key === 'chipCloudRenderer' || key === 'searchFilterOptionsDialogRenderer' || key === 'topbar') continue;
+      if (key === 'videoRenderer' && value && typeof value === 'object') {
+        const video = parseYouTubeVideo(value as Record<string, unknown>);
+        if (video && !seen.has(video.id)) {
+          seen.add(video.id);
+          videos.push(video);
+        }
+        continue;
+      }
+      if (key === 'continuationItemRenderer' && value && typeof value === 'object') {
+        const token = (value as { continuationEndpoint?: { continuationCommand?: { token?: unknown } } })
+          .continuationEndpoint?.continuationCommand?.token;
+        if (typeof token === 'string') continuation = token;
+        continue;
+      }
+      walk(value, depth + 1);
+    }
+  };
+  walk(data, 0);
+  return { videos, continuation };
+}
+
+async function searchYouTube(
+  query: string,
+  continuation: string | null
+): Promise<{ videos: YouTubeVideo[]; continuation: string | null }> {
+  const cacheKey = `yt:${continuation ? `c:${continuation}` : `q:${query.toLowerCase()}`}`;
+  const cached = getCached(cacheKey);
+  if (cached !== null) return cached as { videos: YouTubeVideo[]; continuation: string | null };
+
+  const body: Record<string, unknown> = {
+    context: {
+      client: { clientName: 'WEB', clientVersion: YOUTUBE_CLIENT_VERSION, hl: 'en', gl: 'IN' },
+      user: { enableSafetyMode: true },
+    },
+  };
+  if (continuation) body.continuation = continuation;
+  else {
+    body.query = query;
+    body.params = YOUTUBE_VIDEOS_ONLY;
+  }
+
+  let response: globalThis.Response;
+  try {
+    response = await fetch(YOUTUBE_SEARCH_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'User-Agent': YOUTUBE_USER_AGENT,
+        'Accept-Language': 'en-US,en;q=0.9',
+        'X-YouTube-Client-Name': '1',
+        'X-YouTube-Client-Version': YOUTUBE_CLIENT_VERSION,
+        Origin: 'https://www.youtube.com',
+      },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(YOUTUBE_TIMEOUT_MS),
+    });
+  } catch {
+    throw new YouTubeError(502, 'YOUTUBE_UNAVAILABLE', "YouTube search isn't answering right now.");
+  }
+  if (!response.ok) {
+    console.warn(`[youtube] search failed: HTTP ${response.status}`);
+    throw new YouTubeError(502, 'YOUTUBE_UNAVAILABLE', "YouTube search isn't working right now.");
+  }
+  const data = await response.json().catch(() => null);
+  if (!data) {
+    throw new YouTubeError(502, 'YOUTUBE_UNAVAILABLE', "YouTube search isn't working right now.");
+  }
+  const result = collectYouTubeResults(data);
+  setCached(cacheKey, result, YOUTUBE_SEARCH_TTL_MS);
+  return result;
+}
+
+const youTubeStatus = { lastOkAt: 0, lastErrorAt: 0, lastError: '' };
+
 async function startServer(): Promise<void> {
   const app = express();
   app.disable('x-powered-by');
@@ -471,6 +649,13 @@ async function startServer(): Promise<void> {
           : null,
         lastError: accessList.lastError || null,
       },
+      youtube: {
+        lastOkSecondsAgo: youTubeStatus.lastOkAt ? Math.round((Date.now() - youTubeStatus.lastOkAt) / 1000) : null,
+        lastErrorSecondsAgo: youTubeStatus.lastErrorAt
+          ? Math.round((Date.now() - youTubeStatus.lastErrorAt) / 1000)
+          : null,
+        lastError: youTubeStatus.lastError || null,
+      },
     });
   });
 
@@ -485,7 +670,7 @@ async function startServer(): Promise<void> {
     }
   });
 
-  app.use('/api/tmdb', async (req: Request, res: Response, next) => {
+  const requireAccess = async (req: Request, res: Response, next: () => void) => {
     try {
       const result = await checkAccess(req, req.headers[ACCESS_HEADER]);
       if (result.ok) {
@@ -495,6 +680,35 @@ async function startServer(): Promise<void> {
       res.status(result.status).json({ code: result.code, error: result.error });
     } catch {
       res.status(500).json({ code: 'INTERNAL_ERROR', error: 'Access check failed.' });
+    }
+  };
+  app.use('/api/tmdb', requireAccess);
+  app.use('/api/youtube', requireAccess);
+
+  // YouTube search (no key): ?q=words for the first page, ?cont=token for the next one
+  app.get('/api/youtube/search', async (req: Request, res: Response) => {
+    const query = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    const cont = typeof req.query.cont === 'string' ? req.query.cont.trim() : '';
+    if (!query && !cont) {
+      res.json({ videos: [], continuation: null });
+      return;
+    }
+    if (query.length > 200 || cont.length > 6000) {
+      res.status(400).json({ code: 'INVALID_QUERY', error: 'Search is too long.' });
+      return;
+    }
+    try {
+      const result = await searchYouTube(query, cont || null);
+      youTubeStatus.lastOkAt = Date.now();
+      res.setHeader('Cache-Control', 'private, max-age=600');
+      res.json(result);
+    } catch (err) {
+      const status = err instanceof YouTubeError ? err.status : 502;
+      const code = err instanceof YouTubeError ? err.code : 'YOUTUBE_UNAVAILABLE';
+      const message = err instanceof Error ? err.message : "YouTube search isn't working right now.";
+      youTubeStatus.lastErrorAt = Date.now();
+      youTubeStatus.lastError = message;
+      res.status(status).json({ code, error: message });
     }
   });
 
