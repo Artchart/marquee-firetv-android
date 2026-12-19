@@ -626,13 +626,57 @@ async function saveDevicesToGist(): Promise<void> {
   }
 }
 
+// AI Studio can run several copies of this server, each with its own memory. Before letting a
+// NEW device in, read the saved list from the gist (another copy may have added devices), and if
+// an earlier save failed, try saving again now instead of staying paused.
+let deviceRefresh: Promise<void> | null = null;
+let deviceRefreshedAt = 0;
+const DEVICE_REFRESH_FRESH_MS = 3000;
+
+async function refreshDevicesFromGist(): Promise<void> {
+  const gistId = getAccessGistId();
+  if (!gistId) return;
+  if (Date.now() - deviceRefreshedAt < DEVICE_REFRESH_FRESH_MS) return;
+  if (deviceRefresh) return deviceRefresh;
+  deviceRefresh = (async () => {
+    try {
+      if (deviceStatus.lastSaveOk === false) {
+        // saveDevicesToGist reads and merges the saved list first, then writes
+        await saveDevicesToGist();
+        return;
+      }
+      const token = envValue('ACCESS_LIST_TOKEN');
+      const headers: Record<string, string> = {
+        'User-Agent': 'marquee-access-check',
+        'X-GitHub-Api-Version': '2022-11-28',
+        Accept: 'application/vnd.github+json',
+      };
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const res = await fetch(`https://api.github.com/gists/${encodeURIComponent(gistId)}`, {
+        headers,
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!res.ok) return;
+      const gist = (await res.json()) as { files?: Record<string, { content?: string }> };
+      const text = gist.files?.[DEVICES_FILE]?.content;
+      if (text) deviceStore = mergeDeviceStores(deviceStore, parseDeviceStore(text));
+    } catch {
+      // GitHub slow or down: decide with what this copy knows
+    } finally {
+      deviceRefreshedAt = Date.now();
+      deviceRefresh = null;
+    }
+  })();
+  return deviceRefresh;
+}
+
 /** null: this device may use the code. Otherwise why not. */
-function checkDeviceForCode(
+async function checkDeviceForCode(
   req: Request,
   code: string,
   entry: AccessEntry,
   typed: boolean
-): AccessResult | null {
+): Promise<AccessResult | null> {
   // Saving failed earlier (e.g. the token lacked gist permission): try again every 5 minutes,
   // so fixing the token turns the limits back on without a new Deploy
   if (deviceStatus.lastSaveOk === false && Date.now() - deviceStatus.lastFailedAt > 5 * 60 * 1000) {
@@ -646,7 +690,7 @@ function checkDeviceForCode(
   if (!id) return null; // very old pages don't send one: not counted
   const now = Date.now();
   const name = cleanDeviceName(req.headers[DEVICE_NAME_HEADER]);
-  const list = activeDevices(code);
+  let list = activeDevices(code);
   let record = list.find((d) => d.id === id);
 
   // After the app update a TV changes from its browser ID to its fixed app ID: same slot
@@ -667,6 +711,16 @@ function checkDeviceForCode(
     }
     if (now - record.lastAt > DEVICE_SEEN_SAVE_MS) scheduleDeviceSave();
     record.lastAt = now;
+    return null;
+  }
+
+  // A device this copy hasn't seen: get the latest saved list first
+  await refreshDevicesFromGist();
+  list = activeDevices(code);
+  const known = list.find((d) => d.id === id);
+  if (known) {
+    known.lastAt = now;
+    if (name) known.name = name;
     return null;
   }
 
@@ -715,7 +769,7 @@ async function checkAccess(req: Request, rawCode: unknown, typed = false): Promi
   const entry = await lookupAccessCode(code);
   if (entry) {
     accessFailures.delete(ip);
-    const refused = checkDeviceForCode(req, code, entry, typed);
+    const refused = await checkDeviceForCode(req, code, entry, typed);
     if (refused) return refused;
     return { ok: true, name: entry.name, owner: entry.owner };
   }
