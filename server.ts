@@ -463,6 +463,7 @@ const deviceStatus = {
   lastSaveOk: null as boolean | null,
   lastSaveError: '',
   lastSavedAt: 0,
+  lastFailedAt: 0,
   saveTimer: null as ReturnType<typeof setTimeout> | null,
   saving: null as Promise<void> | null,
 };
@@ -580,6 +581,7 @@ async function saveDevicesToGist(): Promise<void> {
   if (!token) {
     deviceStatus.lastSaveOk = false;
     deviceStatus.lastSaveError = 'ACCESS_LIST_TOKEN is not set, so the TV list cannot be saved';
+    deviceStatus.lastFailedAt = Date.now();
     return;
   }
   const headers = {
@@ -618,6 +620,7 @@ async function saveDevicesToGist(): Promise<void> {
     deviceStatus.lastSavedAt = Date.now();
   } catch (err) {
     deviceStatus.lastSaveOk = false;
+    deviceStatus.lastFailedAt = Date.now();
     deviceStatus.lastSaveError = err instanceof Error ? err.message : String(err);
     console.warn('Saving the TV list failed:', deviceStatus.lastSaveError);
   }
@@ -630,6 +633,12 @@ function checkDeviceForCode(
   entry: AccessEntry,
   typed: boolean
 ): AccessResult | null {
+  // Saving failed earlier (e.g. the token lacked gist permission): try again every 5 minutes,
+  // so fixing the token turns the limits back on without a new Deploy
+  if (deviceStatus.lastSaveOk === false && Date.now() - deviceStatus.lastFailedAt > 5 * 60 * 1000) {
+    deviceStatus.lastFailedAt = Date.now();
+    scheduleDeviceSave();
+  }
   if (entry.owner) return null;
   const limit = entry.limit ?? defaultDeviceLimit();
   if (limit === 0) return null;
@@ -861,6 +870,92 @@ function collectYouTubeResults(data: unknown): { videos: YouTubeVideo[]; continu
   return { videos, continuation };
 }
 
+// YouTube sometimes refuses requests from shared cloud servers (HTTP 429/403) for a moment.
+// So: ask at most 2 at a time, retry with a pause, reuse YouTube's visitor ID like a browser
+// does, and if it still refuses, show the last results we got for that search (kept 3 days).
+const YOUTUBE_STALE_TTL_MS = 3 * 24 * 60 * 60 * 1000;
+const YOUTUBE_RETRY_DELAYS_MS = [700, 1800];
+const YOUTUBE_MAX_PARALLEL = 2;
+let youTubeVisitorId = '';
+let youTubeActive = 0;
+const youTubeWaiting: Array<() => void> = [];
+const youTubeInFlight = new Map<string, Promise<{ videos: YouTubeVideo[]; continuation: string | null }>>();
+
+async function withYouTubeSlot<T>(run: () => Promise<T>): Promise<T> {
+  if (youTubeActive >= YOUTUBE_MAX_PARALLEL) {
+    await new Promise<void>((resolve) => youTubeWaiting.push(resolve));
+  }
+  youTubeActive += 1;
+  try {
+    return await run();
+  } finally {
+    youTubeActive -= 1;
+    youTubeWaiting.shift()?.();
+  }
+}
+
+async function askYouTubeOnce(body: Record<string, unknown>): Promise<unknown> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'User-Agent': YOUTUBE_USER_AGENT,
+    'Accept-Language': 'en-US,en;q=0.9',
+    'X-YouTube-Client-Name': '1',
+    'X-YouTube-Client-Version': YOUTUBE_CLIENT_VERSION,
+    Origin: 'https://www.youtube.com',
+    Referer: 'https://www.youtube.com/',
+  };
+  if (youTubeVisitorId) headers['X-Goog-Visitor-Id'] = youTubeVisitorId;
+  let response: globalThis.Response;
+  try {
+    response = await fetch(YOUTUBE_SEARCH_URL, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(YOUTUBE_TIMEOUT_MS),
+    });
+  } catch {
+    youTubeStatus.lastHttpStatus = 0;
+    throw new YouTubeError(502, 'YOUTUBE_UNAVAILABLE', "YouTube search isn't answering right now.");
+  }
+  youTubeStatus.lastHttpStatus = response.status;
+  if (!response.ok) {
+    console.warn(`[youtube] search failed: HTTP ${response.status}`);
+    // A refused visitor ID can be the reason; start fresh next time.
+    if (response.status === 403 || response.status === 429) youTubeVisitorId = '';
+    throw new YouTubeError(502, 'YOUTUBE_UNAVAILABLE', "YouTube search isn't working right now.");
+  }
+  const data = (await response.json().catch(() => null)) as {
+    responseContext?: { visitorData?: string };
+  } | null;
+  if (!data) {
+    throw new YouTubeError(502, 'YOUTUBE_UNAVAILABLE', "YouTube search isn't working right now.");
+  }
+  const visitor = data.responseContext?.visitorData;
+  if (typeof visitor === 'string' && visitor.length < 200) youTubeVisitorId = visitor;
+  return data;
+}
+
+async function askYouTube(body: Record<string, unknown>): Promise<unknown> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= YOUTUBE_RETRY_DELAYS_MS.length; attempt += 1) {
+    if (attempt > 0) {
+      await new Promise((resolve) => setTimeout(resolve, YOUTUBE_RETRY_DELAYS_MS[attempt - 1]));
+    }
+    try {
+      if (youTubeVisitorId) {
+        const context = body.context as { client: Record<string, unknown> };
+        context.client.visitorData = youTubeVisitorId;
+      }
+      return await withYouTubeSlot(() => askYouTubeOnce(body));
+    } catch (err) {
+      lastError = err;
+      // 400 means our request is wrong; asking again won't help
+      if (youTubeStatus.lastHttpStatus === 400) break;
+    }
+  }
+  throw lastError;
+}
+
 async function searchYouTube(
   query: string,
   continuation: string | null
@@ -868,51 +963,44 @@ async function searchYouTube(
   const cacheKey = `yt:${continuation ? `c:${continuation}` : `q:${query.toLowerCase()}`}`;
   const cached = getCached(cacheKey);
   if (cached !== null) return cached as { videos: YouTubeVideo[]; continuation: string | null };
+  const pending = youTubeInFlight.get(cacheKey);
+  if (pending) return pending;
 
-  const body: Record<string, unknown> = {
-    context: {
-      client: { clientName: 'WEB', clientVersion: YOUTUBE_CLIENT_VERSION, hl: 'en', gl: 'IN' },
-      user: { enableSafetyMode: true },
-    },
-  };
-  if (continuation) body.continuation = continuation;
-  else {
-    body.query = query;
-    body.params = YOUTUBE_VIDEOS_ONLY;
-  }
-
-  let response: globalThis.Response;
-  try {
-    response = await fetch(YOUTUBE_SEARCH_URL, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'User-Agent': YOUTUBE_USER_AGENT,
-        'Accept-Language': 'en-US,en;q=0.9',
-        'X-YouTube-Client-Name': '1',
-        'X-YouTube-Client-Version': YOUTUBE_CLIENT_VERSION,
-        Origin: 'https://www.youtube.com',
+  const run = (async () => {
+    const body: Record<string, unknown> = {
+      context: {
+        client: { clientName: 'WEB', clientVersion: YOUTUBE_CLIENT_VERSION, hl: 'en', gl: 'IN' },
+        user: { enableSafetyMode: true },
       },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(YOUTUBE_TIMEOUT_MS),
-    });
-  } catch {
-    throw new YouTubeError(502, 'YOUTUBE_UNAVAILABLE', "YouTube search isn't answering right now.");
+    };
+    if (continuation) body.continuation = continuation;
+    else {
+      body.query = query;
+      body.params = YOUTUBE_VIDEOS_ONLY;
+    }
+    try {
+      const result = collectYouTubeResults(await askYouTube(body));
+      setCached(cacheKey, result, YOUTUBE_SEARCH_TTL_MS);
+      setCached(`stale:${cacheKey}`, result, YOUTUBE_STALE_TTL_MS);
+      return result;
+    } catch (err) {
+      const stale = getCached(`stale:${cacheKey}`);
+      if (stale !== null) {
+        youTubeStatus.staleServedAt = Date.now();
+        return stale as { videos: YouTubeVideo[]; continuation: string | null };
+      }
+      throw err;
+    }
+  })();
+  youTubeInFlight.set(cacheKey, run);
+  try {
+    return await run;
+  } finally {
+    youTubeInFlight.delete(cacheKey);
   }
-  if (!response.ok) {
-    console.warn(`[youtube] search failed: HTTP ${response.status}`);
-    throw new YouTubeError(502, 'YOUTUBE_UNAVAILABLE', "YouTube search isn't working right now.");
-  }
-  const data = await response.json().catch(() => null);
-  if (!data) {
-    throw new YouTubeError(502, 'YOUTUBE_UNAVAILABLE', "YouTube search isn't working right now.");
-  }
-  const result = collectYouTubeResults(data);
-  setCached(cacheKey, result, YOUTUBE_SEARCH_TTL_MS);
-  return result;
 }
 
-const youTubeStatus = { lastOkAt: 0, lastErrorAt: 0, lastError: '' };
+const youTubeStatus = { lastOkAt: 0, lastErrorAt: 0, lastError: '', lastHttpStatus: -1, staleServedAt: 0 };
 
 async function startServer(): Promise<void> {
   const app = express();
@@ -953,6 +1041,10 @@ async function startServer(): Promise<void> {
           ? Math.round((Date.now() - youTubeStatus.lastErrorAt) / 1000)
           : null,
         lastError: youTubeStatus.lastError || null,
+        lastYouTubeHttpStatus: youTubeStatus.lastHttpStatus,
+        oldResultsShownSecondsAgo: youTubeStatus.staleServedAt
+          ? Math.round((Date.now() - youTubeStatus.staleServedAt) / 1000)
+          : null,
       },
     });
   });
