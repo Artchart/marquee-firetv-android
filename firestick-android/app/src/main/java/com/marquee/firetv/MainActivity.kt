@@ -15,6 +15,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Message
 import android.os.SystemClock
+import android.provider.Settings
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -180,6 +181,28 @@ class MainActivity : AppCompatActivity() {
 
         @JavascriptInterface
         fun getAppVersion(): String = BuildConfig.VERSION_NAME
+
+        /**
+         * This TV's fixed ID, so an access code's TV limit counts it once, even after the app is
+         * uninstalled and installed again. It is Android's per-app ID: it only means something to
+         * this app and says nothing about the person or their Amazon account.
+         */
+        @JavascriptInterface
+        fun getDeviceId(): String =
+            try {
+                Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: ""
+            } catch (e: Exception) {
+                ""
+            }
+
+        /** e.g. "Amazon AFTKA" (shown to the owner in Settings → Who's using your codes) */
+        @JavascriptInterface
+        fun getDeviceName(): String =
+            listOf(Build.MANUFACTURER, Build.MODEL)
+                .filter { !it.isNullOrBlank() }
+                .joinToString(" ")
+                .replaceFirstChar { it.uppercase() }
+                .take(60)
 
         /** Frame script: hide boxes (ad frames, banners) that load from a blocked ad site */
         @JavascriptInterface

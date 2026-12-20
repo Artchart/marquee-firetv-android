@@ -172,8 +172,14 @@ const ACCESS_MAX_FAILURES = 10;
 const ACCESS_PAUSE_MS = 30 * 1000;
 const ACCESS_FAIL_FORGET_MS = 10 * 60 * 1000;
 
+interface AccessEntry {
+  name: string;
+  limit: number | null; // TVs allowed (null: the default; 0: no limit)
+  owner?: boolean;
+}
+
 interface AccessListState {
-  codes: Map<string, string>;
+  codes: Map<string, AccessEntry>;
   loadedAt: number;
   lastAttemptAt: number;
   loading: Promise<void> | null;
@@ -218,15 +224,21 @@ function isAccessControlEnabled(): boolean {
   );
 }
 
-function parseAccessList(text: string, into: Map<string, string>): void {
+// "name code" or "name code 3" (3 = how many TVs; codes are 4+ characters, so a 1-2 digit
+// number at the end is always the limit)
+function parseAccessList(text: string, into: Map<string, AccessEntry>): void {
   for (const rawLine of text.split(/[\r\n,]+/)) {
     const line = rawLine.trim();
     if (!line || line.startsWith('#')) continue;
     const parts = line.split(/\s+/);
+    let limit: number | null = null;
+    if (parts.length >= 2 && /^\d{1,2}$/.test(parts[parts.length - 1])) {
+      limit = Number(parts.pop());
+    }
     const code = normalizeAccessCode(parts[parts.length - 1]);
     if (code.length < 4) continue;
     const name = parts.slice(0, -1).join(' ') || 'friend';
-    into.set(code, name);
+    into.set(code, { name, limit });
   }
 }
 
@@ -269,7 +281,11 @@ async function fetchRemoteAccessListOnce(token: string): Promise<string> {
       const gist = (await res.json()) as {
         files?: Record<string, { content?: string; truncated?: boolean; raw_url?: string }>;
       };
-      const files = Object.values(gist.files || {});
+      const devicesFile = gist.files?.[DEVICES_FILE];
+      lastFetchedDevicesText = devicesFile ? devicesFile.content ?? '' : null;
+      const files = Object.entries(gist.files || {})
+        .filter(([fileName]) => fileName !== DEVICES_FILE)
+        .map(([, f]) => f);
       if (files.length === 0) throw new Error('Gist has no files');
       return files.map((f) => f.content || '').join('\n');
     }
@@ -297,9 +313,13 @@ async function fetchRemoteAccessListOnce(token: string): Promise<string> {
 async function reloadAccessList(): Promise<void> {
   accessList.lastAttemptAt = Date.now();
   try {
-    const codes = new Map<string, string>();
+    const codes = new Map<string, AccessEntry>();
     parseAccessList(await fetchRemoteAccessListText(), codes);
     accessList.codes = codes;
+    if (lastFetchedDevicesText !== undefined) {
+      deviceStore = mergeDeviceStores(deviceStore, parseDeviceStore(lastFetchedDevicesText));
+      deviceStatus.loadedFromGist = true;
+    }
     accessList.loadedAt = Date.now();
     accessList.everLoaded = true;
     accessList.lastError = '';
@@ -324,19 +344,19 @@ async function ensureAccessListFresh(): Promise<void> {
   }
 }
 
-async function lookupAccessCode(rawCode: unknown): Promise<string | null> {
+async function lookupAccessCode(rawCode: unknown): Promise<AccessEntry | null> {
   const code = normalizeAccessCode(rawCode);
   if (!code) return null;
 
   const owner = normalizeAccessCode(envValue('OWNER_ACCESS_CODE'));
-  if (owner && code === owner) return 'owner';
+  if (owner && code === owner) return { name: 'owner', limit: 0, owner: true };
 
   const fixed = envValue('ACCESS_CODES');
   if (fixed) {
-    const fixedCodes = new Map<string, string>();
+    const fixedCodes = new Map<string, AccessEntry>();
     parseAccessList(fixed, fixedCodes);
-    const name = fixedCodes.get(code);
-    if (name) return name;
+    const fixedEntry = fixedCodes.get(code);
+    if (fixedEntry) return fixedEntry;
   }
 
   await ensureAccessListFresh();
@@ -397,10 +417,339 @@ function recordAccessFailure(ip: string, code: string): void {
 }
 
 type AccessResult =
-  | { ok: true; name: string }
+  | { ok: true; name: string; owner?: boolean }
   | { ok: false; status: number; code: string; error: string };
 
-async function checkAccess(req: Request, rawCode: unknown): Promise<AccessResult> {
+// ---------------------------------------------------------------------------
+// How many TVs each access code may be used on.
+//
+// Each TV (or phone / laptop browser) sends an ID in "x-marquee-device": the Fire TV's own fixed
+// ID inside the app (it stays the same after a reinstall), else a random ID saved in the browser.
+// A code works on its first N devices (N: a number after the code in the gist, e.g.
+// "rahul 771204 3", else ACCESS_DEVICE_LIMIT, else 2; 0 = no limit). The owner code has no limit.
+// A device not seen for 30 days gives its slot back. The owner can remove a device in Settings;
+// that device is then asked for the code again.
+//
+// The list is kept in the same gist, as the file "marquee-devices.json", so it survives restarts
+// and Deploys. Writing it needs ACCESS_LIST_TOKEN with gist permission. If saving fails, limits
+// pause (nobody is locked out) until it works again; /api/health shows the state.
+// ---------------------------------------------------------------------------
+
+const DEVICES_FILE = 'marquee-devices.json';
+const DEVICE_HEADER = 'x-marquee-device';
+const DEVICE_NAME_HEADER = 'x-marquee-device-name';
+const DEVICE_PREV_HEADER = 'x-marquee-device-prev';
+const DEVICE_FORGET_MS = 30 * 24 * 60 * 60 * 1000;
+const DEVICE_SEEN_SAVE_MS = 12 * 60 * 60 * 1000;
+const DEVICE_REMOVED_KEEP_MS = 60 * 24 * 60 * 60 * 1000;
+const DEVICE_SAVE_DELAY_MS = 2000;
+
+interface DeviceRecord {
+  id: string;
+  name: string;
+  firstAt: number;
+  lastAt: number;
+}
+
+interface DeviceStore {
+  codes: Record<string, DeviceRecord[]>;
+  // "CODE|deviceId" -> when it was removed (that device must type the code again)
+  removed: Record<string, number>;
+}
+
+let deviceStore: DeviceStore = { codes: {}, removed: {} };
+const deviceStatus = {
+  loadedFromGist: false,
+  lastSaveOk: null as boolean | null,
+  lastSaveError: '',
+  lastSavedAt: 0,
+  lastFailedAt: 0,
+  saveTimer: null as ReturnType<typeof setTimeout> | null,
+  saving: null as Promise<void> | null,
+};
+// The devices file as last read with the access list (undefined: not read yet, null: no file)
+let lastFetchedDevicesText: string | null | undefined;
+
+function defaultDeviceLimit(): number {
+  const raw = envValue('ACCESS_DEVICE_LIMIT');
+  const n = Number(raw);
+  return raw && Number.isInteger(n) && n >= 0 ? n : 2;
+}
+
+function cleanDeviceId(raw: unknown): string {
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  return typeof value === 'string' && /^[A-Za-z0-9_-]{8,80}$/.test(value) ? value : '';
+}
+
+function cleanDeviceName(raw: unknown): string {
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  if (typeof value !== 'string' || !value) return '';
+  let text = value;
+  try {
+    text = decodeURIComponent(value);
+  } catch {
+    // keep as sent
+  }
+  return text.replace(/[\u0000-\u001f<>]/g, '').trim().slice(0, 60);
+}
+
+function parseDeviceStore(text: string | null | undefined): DeviceStore {
+  const out: DeviceStore = { codes: {}, removed: {} };
+  if (!text) return out;
+  try {
+    const data = JSON.parse(text) as Partial<DeviceStore>;
+    for (const [code, list] of Object.entries(data.codes || {})) {
+      if (!Array.isArray(list)) continue;
+      const clean = list.filter(
+        (d): d is DeviceRecord =>
+          Boolean(d) && typeof d.id === 'string' && typeof d.lastAt === 'number' && typeof d.firstAt === 'number'
+      );
+      if (clean.length) out.codes[code] = clean.map((d) => ({ ...d, name: String(d.name || '') }));
+    }
+    for (const [key, at] of Object.entries(data.removed || {})) {
+      if (typeof at === 'number') out.removed[key] = at;
+    }
+  } catch {
+    // A broken file counts as empty; the next save writes a good one
+  }
+  return out;
+}
+
+/** Both lists together: newest details win; removed and long-unused devices drop out */
+function mergeDeviceStores(a: DeviceStore, b: DeviceStore): DeviceStore {
+  const now = Date.now();
+  const removed: Record<string, number> = {};
+  for (const src of [a.removed, b.removed]) {
+    for (const [key, at] of Object.entries(src)) {
+      if (now - at < DEVICE_REMOVED_KEEP_MS) removed[key] = Math.max(removed[key] ?? 0, at);
+    }
+  }
+  const codes: Record<string, DeviceRecord[]> = {};
+  for (const code of new Set([...Object.keys(a.codes), ...Object.keys(b.codes)])) {
+    const byId = new Map<string, DeviceRecord>();
+    for (const d of [...(a.codes[code] ?? []), ...(b.codes[code] ?? [])]) {
+      const prev = byId.get(d.id);
+      if (!prev) {
+        byId.set(d.id, { ...d });
+      } else {
+        byId.set(d.id, {
+          id: d.id,
+          name: d.lastAt >= prev.lastAt ? d.name || prev.name : prev.name || d.name,
+          firstAt: Math.min(prev.firstAt, d.firstAt),
+          lastAt: Math.max(prev.lastAt, d.lastAt),
+        });
+      }
+    }
+    const list = Array.from(byId.values()).filter((d) => {
+      if (now - d.lastAt > DEVICE_FORGET_MS) return false;
+      const removedAt = removed[`${code}|${d.id}`];
+      return !removedAt || d.lastAt > removedAt; // signed in again after being removed
+    });
+    if (list.length) codes[code] = list.sort((x, y) => x.firstAt - y.firstAt);
+  }
+  return { codes, removed };
+}
+
+/** Limits apply while the list can be saved (else they pause, so nobody is locked out) */
+function deviceLimitsActive(): boolean {
+  return Boolean(getAccessGistId()) && deviceStatus.lastSaveOk !== false;
+}
+
+function activeDevices(code: string): DeviceRecord[] {
+  const now = Date.now();
+  const list = (deviceStore.codes[code] ?? []).filter((d) => now - d.lastAt <= DEVICE_FORGET_MS);
+  deviceStore.codes[code] = list;
+  return list;
+}
+
+function scheduleDeviceSave(): void {
+  if (!getAccessGistId()) return;
+  if (deviceStatus.saveTimer) return;
+  deviceStatus.saveTimer = setTimeout(() => {
+    deviceStatus.saveTimer = null;
+    const run = () => saveDevicesToGist();
+    deviceStatus.saving = (deviceStatus.saving ? deviceStatus.saving.then(run, run) : run()).finally(() => {
+      deviceStatus.saving = null;
+    });
+  }, DEVICE_SAVE_DELAY_MS);
+}
+
+async function saveDevicesToGist(): Promise<void> {
+  const gistId = getAccessGistId();
+  const token = envValue('ACCESS_LIST_TOKEN');
+  if (!gistId) return;
+  if (!token) {
+    deviceStatus.lastSaveOk = false;
+    deviceStatus.lastSaveError = 'ACCESS_LIST_TOKEN is not set, so the TV list cannot be saved';
+    deviceStatus.lastFailedAt = Date.now();
+    return;
+  }
+  const headers = {
+    'User-Agent': 'marquee-access-check',
+    'X-GitHub-Api-Version': '2022-11-28',
+    Accept: 'application/vnd.github+json',
+    Authorization: `Bearer ${token}`,
+  };
+  try {
+    // Read the latest saved list first (another server copy may have added TVs), then merge
+    const current = await fetch(`https://api.github.com/gists/${encodeURIComponent(gistId)}`, {
+      headers,
+      signal: AbortSignal.timeout(8000),
+    });
+    if (current.ok) {
+      const gist = (await current.json()) as { files?: Record<string, { content?: string }> };
+      deviceStore = mergeDeviceStores(deviceStore, parseDeviceStore(gist.files?.[DEVICES_FILE]?.content));
+    }
+    const res = await fetch(`https://api.github.com/gists/${encodeURIComponent(gistId)}`, {
+      method: 'PATCH',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        files: { [DEVICES_FILE]: { content: JSON.stringify(deviceStore, null, 1) } },
+      }),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) {
+      throw new Error(
+        res.status === 403 || res.status === 404
+          ? `GitHub refused to save the TV list (HTTP ${res.status}): the token needs gist permission`
+          : `GitHub refused to save the TV list (HTTP ${res.status})`
+      );
+    }
+    deviceStatus.lastSaveOk = true;
+    deviceStatus.lastSaveError = '';
+    deviceStatus.lastSavedAt = Date.now();
+  } catch (err) {
+    deviceStatus.lastSaveOk = false;
+    deviceStatus.lastFailedAt = Date.now();
+    deviceStatus.lastSaveError = err instanceof Error ? err.message : String(err);
+    console.warn('Saving the TV list failed:', deviceStatus.lastSaveError);
+  }
+}
+
+// AI Studio can run several copies of this server, each with its own memory. Before letting a
+// NEW device in, read the saved list from the gist (another copy may have added devices), and if
+// an earlier save failed, try saving again now instead of staying paused.
+let deviceRefresh: Promise<void> | null = null;
+let deviceRefreshedAt = 0;
+const DEVICE_REFRESH_FRESH_MS = 3000;
+
+async function refreshDevicesFromGist(): Promise<void> {
+  const gistId = getAccessGistId();
+  if (!gistId) return;
+  if (Date.now() - deviceRefreshedAt < DEVICE_REFRESH_FRESH_MS) return;
+  if (deviceRefresh) return deviceRefresh;
+  deviceRefresh = (async () => {
+    try {
+      if (deviceStatus.lastSaveOk === false) {
+        // saveDevicesToGist reads and merges the saved list first, then writes
+        await saveDevicesToGist();
+        return;
+      }
+      const token = envValue('ACCESS_LIST_TOKEN');
+      const headers: Record<string, string> = {
+        'User-Agent': 'marquee-access-check',
+        'X-GitHub-Api-Version': '2022-11-28',
+        Accept: 'application/vnd.github+json',
+      };
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const res = await fetch(`https://api.github.com/gists/${encodeURIComponent(gistId)}`, {
+        headers,
+        signal: AbortSignal.timeout(5000),
+      });
+      if (!res.ok) return;
+      const gist = (await res.json()) as { files?: Record<string, { content?: string }> };
+      const text = gist.files?.[DEVICES_FILE]?.content;
+      if (text) deviceStore = mergeDeviceStores(deviceStore, parseDeviceStore(text));
+    } catch {
+      // GitHub slow or down: decide with what this copy knows
+    } finally {
+      deviceRefreshedAt = Date.now();
+      deviceRefresh = null;
+    }
+  })();
+  return deviceRefresh;
+}
+
+/** null: this device may use the code. Otherwise why not. */
+async function checkDeviceForCode(
+  req: Request,
+  code: string,
+  entry: AccessEntry,
+  typed: boolean
+): Promise<AccessResult | null> {
+  // Saving failed earlier (e.g. the token lacked gist permission): try again every 5 minutes,
+  // so fixing the token turns the limits back on without a new Deploy
+  if (deviceStatus.lastSaveOk === false && Date.now() - deviceStatus.lastFailedAt > 5 * 60 * 1000) {
+    deviceStatus.lastFailedAt = Date.now();
+    scheduleDeviceSave();
+  }
+  if (entry.owner) return null;
+  const limit = entry.limit ?? defaultDeviceLimit();
+  if (limit === 0) return null;
+  const id = cleanDeviceId(req.headers[DEVICE_HEADER]);
+  if (!id) return null; // very old pages don't send one: not counted
+  const now = Date.now();
+  const name = cleanDeviceName(req.headers[DEVICE_NAME_HEADER]);
+  let list = activeDevices(code);
+  let record = list.find((d) => d.id === id);
+
+  // After the app update a TV changes from its browser ID to its fixed app ID: same slot
+  if (!record) {
+    const prev = cleanDeviceId(req.headers[DEVICE_PREV_HEADER]);
+    const old = prev ? list.find((d) => d.id === prev) : undefined;
+    if (old) {
+      old.id = id;
+      record = old;
+      scheduleDeviceSave();
+    }
+  }
+
+  if (record) {
+    if (name && record.name !== name) {
+      record.name = name;
+      scheduleDeviceSave();
+    }
+    if (now - record.lastAt > DEVICE_SEEN_SAVE_MS) scheduleDeviceSave();
+    record.lastAt = now;
+    return null;
+  }
+
+  // A device this copy hasn't seen: get the latest saved list first
+  await refreshDevicesFromGist();
+  list = activeDevices(code);
+  const known = list.find((d) => d.id === id);
+  if (known) {
+    known.lastAt = now;
+    if (name) known.name = name;
+    return null;
+  }
+
+  const removedKey = `${code}|${id}`;
+  if (deviceStore.removed[removedKey] && !typed) {
+    return {
+      ok: false,
+      status: 401,
+      code: 'DEVICE_REMOVED',
+      error: 'This TV was removed from this access code. Type the code again to use it here.',
+    };
+  }
+  if (list.length >= limit && deviceLimitsActive()) {
+    return {
+      ok: false,
+      status: 401,
+      code: 'DEVICE_LIMIT',
+      error: `This code is already used on ${limit} TV${limit === 1 ? '' : 's'}. Ask for a new code.`,
+    };
+  }
+  delete deviceStore.removed[removedKey];
+  list.push({ id, name: name || 'Unknown device', firstAt: now, lastAt: now });
+  deviceStore.codes[code] = list;
+  scheduleDeviceSave();
+  return null;
+}
+
+// typed: the code was just typed on the code screen (not the one saved on the device)
+async function checkAccess(req: Request, rawCode: unknown, typed = false): Promise<AccessResult> {
   if (!isAccessControlEnabled()) return { ok: true, name: 'open' };
   const ip = clientAddress(req);
   // During the short pause codes are not looked at, so guessing gets nowhere
@@ -417,10 +766,12 @@ async function checkAccess(req: Request, rawCode: unknown): Promise<AccessResult
   if (!code) {
     return { ok: false, status: 401, code: 'ACCESS_REQUIRED', error: 'An access code is required.' };
   }
-  const name = await lookupAccessCode(code);
-  if (name) {
+  const entry = await lookupAccessCode(code);
+  if (entry) {
     accessFailures.delete(ip);
-    return { ok: true, name };
+    const refused = await checkDeviceForCode(req, code, entry, typed);
+    if (refused) return refused;
+    return { ok: true, name: entry.name, owner: entry.owner };
   }
   recordAccessFailure(ip, code);
   return { ok: false, status: 401, code: 'ACCESS_DENIED', error: 'This access code is not valid.' };
@@ -448,6 +799,263 @@ const VALID_SORT_OPTIONS = new Set([
   'vote_count.desc',
 ]);
 
+// ---------------------------------------------------------------------------
+// YouTube search, without an API key.
+//
+// The server asks YouTube the way youtube.com itself does in a browser (its "youtubei" search
+// endpoint) and returns a short list of videos. Nothing here is an official API: if YouTube
+// changes its answers, search stops working until this reader is updated. Videos themselves play
+// in YouTube's normal embedded player, which needs no key.
+//
+// Restricted Mode (YouTube's safe search) is always on. Results are cached so the same search
+// from another TV doesn't ask YouTube again, and repeated identical searches are cheap.
+// ---------------------------------------------------------------------------
+
+const YOUTUBE_SEARCH_URL = 'https://www.youtube.com/youtubei/v1/search?prettyPrint=false';
+// A recent web client version. YouTube accepts older ones for a long time; bump it if search
+// starts failing with HTTP 400.
+const YOUTUBE_CLIENT_VERSION = '2.20251201.01.00';
+const YOUTUBE_USER_AGENT =
+  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+// Videos only (not channels, playlists or Shorts shelves)
+const YOUTUBE_VIDEOS_ONLY = 'EgIQAQ%3D%3D';
+const YOUTUBE_SEARCH_TTL_MS = 6 * 60 * 60 * 1000;
+const YOUTUBE_TIMEOUT_MS = 10 * 1000;
+
+interface YouTubeVideo {
+  id: string;
+  title: string;
+  channel: string;
+  duration: string; // "12:34", "" for live
+  seconds: number;
+  views: string; // "1.2M views"
+  published: string; // "3 years ago"
+  live: boolean;
+}
+
+class YouTubeError extends Error {
+  status: number;
+  code: string;
+
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+function ytText(node: unknown): string {
+  if (!node || typeof node !== 'object') return '';
+  const n = node as { simpleText?: string; runs?: Array<{ text?: string }> };
+  if (typeof n.simpleText === 'string') return n.simpleText;
+  if (Array.isArray(n.runs)) return n.runs.map((r) => r.text ?? '').join('');
+  return '';
+}
+
+function ytSeconds(duration: string): number {
+  if (!/^\d+(:\d+){0,2}$/.test(duration)) return 0;
+  return duration.split(':').reduce((total, part) => total * 60 + Number(part), 0);
+}
+
+// "1,234,567 views" -> "1.2M views"
+function ytShortViews(raw: string, short: string): string {
+  if (short) return short;
+  const digits = raw.replace(/[^\d]/g, '');
+  if (!digits) return raw;
+  const n = Number(digits);
+  if (n >= 1e9) return `${(n / 1e9).toFixed(1).replace(/\.0$/, '')}B views`;
+  if (n >= 1e6) return `${(n / 1e6).toFixed(1).replace(/\.0$/, '')}M views`;
+  if (n >= 1e3) return `${(n / 1e3).toFixed(1).replace(/\.0$/, '')}K views`;
+  return `${n} views`;
+}
+
+function parseYouTubeVideo(v: Record<string, unknown>): YouTubeVideo | null {
+  const id = typeof v.videoId === 'string' ? v.videoId : '';
+  if (!/^[\w-]{11}$/.test(id)) return null;
+  if (v.upcomingEventData) return null; // scheduled premieres can't play yet
+  const badges = Array.isArray(v.badges) ? v.badges : [];
+  const badgeLabels = badges.map((b) => String((b as { metadataBadgeRenderer?: { label?: string; style?: string } })
+    .metadataBadgeRenderer?.style ?? '')).join(' ');
+  const duration = ytText(v.lengthText);
+  const live = !duration && /LIVE/i.test(badgeLabels + ' ' + ytText(v.viewCountText));
+  if (!duration && !live) return null;
+  const title = ytText(v.title).trim();
+  if (!title) return null;
+  return {
+    id,
+    title,
+    channel: ytText(v.ownerText) || ytText(v.longBylineText),
+    duration,
+    seconds: ytSeconds(duration),
+    views: ytShortViews(ytText(v.viewCountText), ytText(v.shortViewCountText)),
+    published: ytText(v.publishedTimeText),
+    live,
+  };
+}
+
+// Walks YouTube's answer for videos and the "more results" token, skipping the filter chips
+// (their tokens are for other searches).
+function collectYouTubeResults(data: unknown): { videos: YouTubeVideo[]; continuation: string | null } {
+  const videos: YouTubeVideo[] = [];
+  const seen = new Set<string>();
+  let continuation: string | null = null;
+  const walk = (node: unknown, depth: number) => {
+    if (!node || typeof node !== 'object' || depth > 40) return;
+    for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
+      if (key === 'chipCloudRenderer' || key === 'searchFilterOptionsDialogRenderer' || key === 'topbar') continue;
+      if (key === 'videoRenderer' && value && typeof value === 'object') {
+        const video = parseYouTubeVideo(value as Record<string, unknown>);
+        if (video && !seen.has(video.id)) {
+          seen.add(video.id);
+          videos.push(video);
+        }
+        continue;
+      }
+      if (key === 'continuationItemRenderer' && value && typeof value === 'object') {
+        const token = (value as { continuationEndpoint?: { continuationCommand?: { token?: unknown } } })
+          .continuationEndpoint?.continuationCommand?.token;
+        if (typeof token === 'string') continuation = token;
+        continue;
+      }
+      walk(value, depth + 1);
+    }
+  };
+  walk(data, 0);
+  return { videos, continuation };
+}
+
+// YouTube sometimes refuses requests from shared cloud servers (HTTP 429/403) for a moment.
+// So: ask at most 2 at a time, retry with a pause, reuse YouTube's visitor ID like a browser
+// does, and if it still refuses, show the last results we got for that search (kept 3 days).
+const YOUTUBE_STALE_TTL_MS = 3 * 24 * 60 * 60 * 1000;
+const YOUTUBE_RETRY_DELAYS_MS = [700, 1800];
+const YOUTUBE_MAX_PARALLEL = 2;
+let youTubeVisitorId = '';
+let youTubeActive = 0;
+const youTubeWaiting: Array<() => void> = [];
+const youTubeInFlight = new Map<string, Promise<{ videos: YouTubeVideo[]; continuation: string | null }>>();
+
+async function withYouTubeSlot<T>(run: () => Promise<T>): Promise<T> {
+  if (youTubeActive >= YOUTUBE_MAX_PARALLEL) {
+    await new Promise<void>((resolve) => youTubeWaiting.push(resolve));
+  }
+  youTubeActive += 1;
+  try {
+    return await run();
+  } finally {
+    youTubeActive -= 1;
+    youTubeWaiting.shift()?.();
+  }
+}
+
+async function askYouTubeOnce(body: Record<string, unknown>): Promise<unknown> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    'User-Agent': YOUTUBE_USER_AGENT,
+    'Accept-Language': 'en-US,en;q=0.9',
+    'X-YouTube-Client-Name': '1',
+    'X-YouTube-Client-Version': YOUTUBE_CLIENT_VERSION,
+    Origin: 'https://www.youtube.com',
+    Referer: 'https://www.youtube.com/',
+  };
+  if (youTubeVisitorId) headers['X-Goog-Visitor-Id'] = youTubeVisitorId;
+  let response: globalThis.Response;
+  try {
+    response = await fetch(YOUTUBE_SEARCH_URL, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(YOUTUBE_TIMEOUT_MS),
+    });
+  } catch {
+    youTubeStatus.lastHttpStatus = 0;
+    throw new YouTubeError(502, 'YOUTUBE_UNAVAILABLE', "YouTube search isn't answering right now.");
+  }
+  youTubeStatus.lastHttpStatus = response.status;
+  if (!response.ok) {
+    console.warn(`[youtube] search failed: HTTP ${response.status}`);
+    // A refused visitor ID can be the reason; start fresh next time.
+    if (response.status === 403 || response.status === 429) youTubeVisitorId = '';
+    throw new YouTubeError(502, 'YOUTUBE_UNAVAILABLE', "YouTube search isn't working right now.");
+  }
+  const data = (await response.json().catch(() => null)) as {
+    responseContext?: { visitorData?: string };
+  } | null;
+  if (!data) {
+    throw new YouTubeError(502, 'YOUTUBE_UNAVAILABLE', "YouTube search isn't working right now.");
+  }
+  const visitor = data.responseContext?.visitorData;
+  if (typeof visitor === 'string' && visitor.length < 200) youTubeVisitorId = visitor;
+  return data;
+}
+
+async function askYouTube(body: Record<string, unknown>): Promise<unknown> {
+  let lastError: unknown;
+  for (let attempt = 0; attempt <= YOUTUBE_RETRY_DELAYS_MS.length; attempt += 1) {
+    if (attempt > 0) {
+      await new Promise((resolve) => setTimeout(resolve, YOUTUBE_RETRY_DELAYS_MS[attempt - 1]));
+    }
+    try {
+      if (youTubeVisitorId) {
+        const context = body.context as { client: Record<string, unknown> };
+        context.client.visitorData = youTubeVisitorId;
+      }
+      return await withYouTubeSlot(() => askYouTubeOnce(body));
+    } catch (err) {
+      lastError = err;
+      // 400 means our request is wrong; asking again won't help
+      if (youTubeStatus.lastHttpStatus === 400) break;
+    }
+  }
+  throw lastError;
+}
+
+async function searchYouTube(
+  query: string,
+  continuation: string | null
+): Promise<{ videos: YouTubeVideo[]; continuation: string | null }> {
+  const cacheKey = `yt:${continuation ? `c:${continuation}` : `q:${query.toLowerCase()}`}`;
+  const cached = getCached(cacheKey);
+  if (cached !== null) return cached as { videos: YouTubeVideo[]; continuation: string | null };
+  const pending = youTubeInFlight.get(cacheKey);
+  if (pending) return pending;
+
+  const run = (async () => {
+    const body: Record<string, unknown> = {
+      context: {
+        client: { clientName: 'WEB', clientVersion: YOUTUBE_CLIENT_VERSION, hl: 'en', gl: 'IN' },
+        user: { enableSafetyMode: true },
+      },
+    };
+    if (continuation) body.continuation = continuation;
+    else {
+      body.query = query;
+      body.params = YOUTUBE_VIDEOS_ONLY;
+    }
+    try {
+      const result = collectYouTubeResults(await askYouTube(body));
+      setCached(cacheKey, result, YOUTUBE_SEARCH_TTL_MS);
+      setCached(`stale:${cacheKey}`, result, YOUTUBE_STALE_TTL_MS);
+      return result;
+    } catch (err) {
+      const stale = getCached(`stale:${cacheKey}`);
+      if (stale !== null) {
+        youTubeStatus.staleServedAt = Date.now();
+        return stale as { videos: YouTubeVideo[]; continuation: string | null };
+      }
+      throw err;
+    }
+  })();
+  youTubeInFlight.set(cacheKey, run);
+  try {
+    return await run;
+  } finally {
+    youTubeInFlight.delete(cacheKey);
+  }
+}
+
+const youTubeStatus = { lastOkAt: 0, lastErrorAt: 0, lastError: '', lastHttpStatus: -1, staleServedAt: 0 };
+
 async function startServer(): Promise<void> {
   const app = express();
   app.disable('x-powered-by');
@@ -470,22 +1078,95 @@ async function startServer(): Promise<void> {
           ? Math.round((Date.now() - accessList.lastAttemptAt) / 1000)
           : null,
         lastError: accessList.lastError || null,
+        tvLimits: {
+          defaultLimit: defaultDeviceLimit(),
+          active: deviceLimitsActive(),
+          listReadFromGist: deviceStatus.loadedFromGist,
+          canSave: deviceStatus.lastSaveOk,
+          lastSavedSecondsAgo: deviceStatus.lastSavedAt
+            ? Math.round((Date.now() - deviceStatus.lastSavedAt) / 1000)
+            : null,
+          saveError: deviceStatus.lastSaveError || null,
+        },
+      },
+      youtube: {
+        lastOkSecondsAgo: youTubeStatus.lastOkAt ? Math.round((Date.now() - youTubeStatus.lastOkAt) / 1000) : null,
+        lastErrorSecondsAgo: youTubeStatus.lastErrorAt
+          ? Math.round((Date.now() - youTubeStatus.lastErrorAt) / 1000)
+          : null,
+        lastError: youTubeStatus.lastError || null,
+        lastYouTubeHttpStatus: youTubeStatus.lastHttpStatus,
+        oldResultsShownSecondsAgo: youTubeStatus.staleServedAt
+          ? Math.round((Date.now() - youTubeStatus.staleServedAt) / 1000)
+          : null,
       },
     });
   });
 
   // Lets the app ask "is my saved code still good?" and check a newly typed one.
   app.post('/api/access/check', async (req: Request, res: Response) => {
-    const body = (req.body || {}) as { code?: unknown };
-    const result = await checkAccess(req, body.code ?? req.headers[ACCESS_HEADER]);
+    const body = (req.body || {}) as { code?: unknown; typed?: unknown };
+    const result = await checkAccess(req, body.code ?? req.headers[ACCESS_HEADER], body.typed === true);
     if (result.ok) {
-      res.json({ ok: true, required: isAccessControlEnabled(), name: result.name });
+      res.json({ ok: true, required: isAccessControlEnabled(), name: result.name, owner: Boolean(result.owner) });
     } else {
       res.status(result.status).json({ ok: false, code: result.code, error: result.error });
     }
   });
 
-  app.use('/api/tmdb', async (req: Request, res: Response, next) => {
+  const requireOwner = async (req: Request, res: Response): Promise<boolean> => {
+    const result = await checkAccess(req, req.headers[ACCESS_HEADER]);
+    if (result.ok && result.owner) return true;
+    res.status(403).json({ code: 'OWNER_ONLY', error: 'Only the owner code can see this.' });
+    return false;
+  };
+
+  app.get('/api/access/devices', async (req: Request, res: Response) => {
+    if (!(await requireOwner(req, res))) return;
+    await ensureAccessListFresh().catch(() => undefined);
+    const thisDevice = cleanDeviceId(req.headers[DEVICE_HEADER]);
+    const entries = new Map<string, AccessEntry>();
+    const fixed = envValue('ACCESS_CODES');
+    if (fixed) parseAccessList(fixed, entries);
+    for (const [code, entry] of accessList.codes) entries.set(code, entry);
+    const people = Array.from(entries.entries()).map(([code, entry]) => ({
+      name: entry.name,
+      code,
+      limit: entry.limit ?? defaultDeviceLimit(),
+      devices: activeDevices(code).map((d) => ({
+        id: d.id,
+        name: d.name,
+        firstAt: d.firstAt,
+        lastAt: d.lastAt,
+        thisDevice: d.id === thisDevice,
+      })),
+    }));
+    res.json({
+      people,
+      defaultLimit: defaultDeviceLimit(),
+      forgetDays: Math.round(DEVICE_FORGET_MS / (24 * 60 * 60 * 1000)),
+      limitsActive: deviceLimitsActive(),
+      saveError: deviceStatus.lastSaveError || null,
+    });
+  });
+
+  app.post('/api/access/devices/remove', async (req: Request, res: Response) => {
+    if (!(await requireOwner(req, res))) return;
+    const body = (req.body || {}) as { code?: unknown; id?: unknown };
+    const code = normalizeAccessCode(body.code);
+    const id = cleanDeviceId(body.id);
+    const list = code ? deviceStore.codes[code] ?? [] : [];
+    if (!code || !id || !list.some((d) => d.id === id)) {
+      res.status(404).json({ code: 'NOT_FOUND', error: 'That TV is not on this code.' });
+      return;
+    }
+    deviceStore.codes[code] = list.filter((d) => d.id !== id);
+    deviceStore.removed[`${code}|${id}`] = Date.now();
+    scheduleDeviceSave();
+    res.json({ ok: true });
+  });
+
+  const requireAccess = async (req: Request, res: Response, next: () => void) => {
     try {
       const result = await checkAccess(req, req.headers[ACCESS_HEADER]);
       if (result.ok) {
@@ -495,6 +1176,35 @@ async function startServer(): Promise<void> {
       res.status(result.status).json({ code: result.code, error: result.error });
     } catch {
       res.status(500).json({ code: 'INTERNAL_ERROR', error: 'Access check failed.' });
+    }
+  };
+  app.use('/api/tmdb', requireAccess);
+  app.use('/api/youtube', requireAccess);
+
+  // YouTube search (no key): ?q=words for the first page, ?cont=token for the next one
+  app.get('/api/youtube/search', async (req: Request, res: Response) => {
+    const query = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    const cont = typeof req.query.cont === 'string' ? req.query.cont.trim() : '';
+    if (!query && !cont) {
+      res.json({ videos: [], continuation: null });
+      return;
+    }
+    if (query.length > 200 || cont.length > 6000) {
+      res.status(400).json({ code: 'INVALID_QUERY', error: 'Search is too long.' });
+      return;
+    }
+    try {
+      const result = await searchYouTube(query, cont || null);
+      youTubeStatus.lastOkAt = Date.now();
+      res.setHeader('Cache-Control', 'private, max-age=600');
+      res.json(result);
+    } catch (err) {
+      const status = err instanceof YouTubeError ? err.status : 502;
+      const code = err instanceof YouTubeError ? err.code : 'YOUTUBE_UNAVAILABLE';
+      const message = err instanceof Error ? err.message : "YouTube search isn't working right now.";
+      youTubeStatus.lastErrorAt = Date.now();
+      youTubeStatus.lastError = message;
+      res.status(status).json({ code, error: message });
     }
   });
 

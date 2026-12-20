@@ -193,4 +193,6 @@ export type AppRoute =
   | { view: 'tv-details'; id: number; season?: number }
   | { view: 'watch-movie'; id: number }
   | { view: 'watch-tv'; id: number; season: number; episode: number }
+  | { view: 'youtube'; query: string }
+  | { view: 'watch-youtube'; videoId: string }
   | { view: 'settings' };

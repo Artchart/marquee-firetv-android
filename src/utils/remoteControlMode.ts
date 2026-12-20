@@ -22,6 +22,10 @@ declare global {
       getAppVersion?: () => string;
       /** Shows the TV's on-screen keyboard for the focused text box (app 1.0.17+). */
       showKeyboard?: () => void;
+      /** This TV's fixed ID (same after a reinstall), for access-code TV limits (newer app builds). */
+      getDeviceId?: () => string;
+      /** e.g. "Amazon AFTKA" */
+      getDeviceName?: () => string;
     };
   }
 }

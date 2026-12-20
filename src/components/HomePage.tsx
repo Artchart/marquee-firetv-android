@@ -39,6 +39,8 @@ import {
 } from './FeedbackStates';
 import { HeroBanner } from './HeroBanner';
 import { MovieCard } from './MovieCard';
+import { YouTubeForYouRow } from './YouTubeRows';
+import type { YouTubeVideo } from '../services/youtube';
 
 interface HomePageProps {
   continueWatchingItems: WatchProgressItem[];
@@ -46,6 +48,7 @@ interface HomePageProps {
   onSelectMedia: (item: MediaSummary) => void;
   onPlayMedia: (item: MediaSummary) => void;
   onResumeProgressItem: (item: WatchProgressItem) => void;
+  onOpenYouTubeVideo: (video: YouTubeVideo) => void;
   isInWatchlist: (id: number, type: MediaType) => boolean;
   onToggleWatchlist: (item: MediaSummary) => void;
 }
@@ -158,6 +161,7 @@ export function HomePage({
   onSelectMedia,
   onPlayMedia,
   onResumeProgressItem,
+  onOpenYouTubeVideo,
   isInWatchlist,
   onToggleWatchlist,
 }: HomePageProps) {
@@ -774,6 +778,12 @@ export function HomePage({
             })}
           </ContentRow>
         )}
+
+        {/* YouTube: videos picked from this TV's searches */}
+        <YouTubeForYouRow
+          onOpenVideo={onOpenYouTubeVideo}
+          onViewAll={() => onNavigate({ view: 'youtube', query: '' })}
+        />
 
         {/* B. Mixed Global Shelves (Movies + Series) */}
         {renderMediaRow(

@@ -13,6 +13,9 @@ import { TVDetails } from './components/TVDetails';
 import { TvPointerOverlay } from './components/TvPointerOverlay';
 import { VideoPlayer } from './components/VideoPlayer';
 import { Watchlist } from './components/Watchlist';
+import { YouTubePage } from './components/YouTubePage';
+import { YouTubeWatch } from './components/YouTubeWatch';
+import { rememberYouTubeVideos, type YouTubeVideo } from './services/youtube';
 import { getSavedScrollPosition, routeToUrl, useRouter } from './hooks/useRouter';
 import { useTvNavigation } from './hooks/useTvNavigation';
 import { useWatchlist } from './hooks/useWatchlist';
@@ -188,6 +191,14 @@ export default function App() {
     [toggleWatchlist]
   );
 
+  const handleOpenYouTubeVideo = useCallback(
+    (video: YouTubeVideo) => {
+      rememberYouTubeVideos([video]);
+      navigate({ view: 'watch-youtube', videoId: video.id });
+    },
+    [navigate]
+  );
+
   const handleOpenDetailsById = useCallback(
     (id: number, type: MediaType) => {
       navigate(type === 'tv' ? { view: 'tv-details', id } : { view: 'movie-details', id });
@@ -225,9 +236,24 @@ export default function App() {
             onSelectMedia={handleSelectMedia}
             onPlayMedia={handlePlayMediaSummary}
             onResumeProgressItem={handleResumeProgressItem}
+            onOpenYouTubeVideo={handleOpenYouTubeVideo}
             isInWatchlist={isInWatchlist}
             onToggleWatchlist={handleToggleSummaryWatchlist}
           />
+        )}
+
+        {route.view === 'youtube' && (
+          <YouTubePage
+            query={route.query}
+            onQueryChange={(q) =>
+              navigate({ view: 'youtube', query: q }, { replace: true, preserveScroll: true })
+            }
+            onOpenVideo={handleOpenYouTubeVideo}
+          />
+        )}
+
+        {route.view === 'watch-youtube' && (
+          <YouTubeWatch key={route.videoId} videoId={route.videoId} onBack={goBack} />
         )}
 
         {route.view === 'movies' && (
@@ -273,6 +299,8 @@ export default function App() {
             onPlayMedia={handlePlayMediaSummary}
             isInWatchlist={isInWatchlist}
             onToggleWatchlist={handleToggleSummaryWatchlist}
+            onOpenYouTubeVideo={handleOpenYouTubeVideo}
+            onOpenYouTubeSearch={(q) => navigate({ view: 'youtube', query: q })}
           />
         )}
 
