@@ -253,7 +253,16 @@ export default function App() {
         )}
 
         {route.view === 'watch-youtube' && (
-          <YouTubeWatch key={route.videoId} videoId={route.videoId} onBack={goBack} />
+          <YouTubeWatch
+            key={route.videoId}
+            videoId={route.videoId}
+            onBack={goBack}
+            onPlayNext={(video) => {
+              rememberYouTubeVideos([video]);
+              // In place of the finished one, so Back still returns to the episode list
+              navigate({ view: 'watch-youtube', videoId: video.id }, { replace: true });
+            }}
+          />
         )}
 
         {route.view === 'movies' && (

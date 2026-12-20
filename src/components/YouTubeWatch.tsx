@@ -1,10 +1,16 @@
-import { AlertTriangle, ArrowLeft, Captions, Loader2, Pause, Play, RotateCcw, RotateCw } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Captions, Loader2, Pause, Play, RotateCcw, RotateCw, SkipForward } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { getKnownYouTubeVideo, type YouTubeVideo } from '../services/youtube';
+import {
+  getKnownYouTubeVideo,
+  getYouTubeNext,
+  getYouTubeQueueItem,
+  type YouTubeVideo,
+} from '../services/youtube';
 import { useRemoteControlMode } from '../utils/remoteControlMode';
 import {
   addYouTubeInterest,
   interestFromTitle,
+  recordYouTubeShowProgress,
   recordYouTubeWatched,
 } from '../utils/youtubeHistory';
 
@@ -15,10 +21,14 @@ import {
 //                     keep skipping)   Up / Down: show the controls   Back: leave
 //   controls shown    Left / Right: move between the buttons   OK: press   Up / Down or Back:
 //                     hide them. They also hide by themselves after a few seconds of playing.
+//   an episode ends   the next one (Full Episodes list) starts after a short countdown; OK starts
+//                     it at once, Back returns to the list.
 
 interface YouTubeWatchProps {
   videoId: string;
   onBack: () => void;
+  /** Plays the next episode (in place of this one) */
+  onPlayNext?: (video: YouTubeVideo) => void;
 }
 
 // --- Minimal typing of YouTube's IFrame API ---
@@ -74,6 +84,7 @@ const STATE_BUFFERING = 3;
 const SKIP_SECONDS = 10;
 const HIDE_AFTER_MS = 4500;
 const FLASH_MS = 2200;
+const UP_NEXT_SECONDS = 8;
 
 type ButtonId = 'back10' | 'play' | 'fwd10' | 'captions';
 const BUTTONS: ButtonId[] = ['back10', 'play', 'fwd10', 'captions'];
@@ -100,7 +111,7 @@ function isSelect(e: KeyboardEvent) {
   return e.key === 'Enter' || e.key === 'NumpadEnter' || e.key === 'Select' || e.keyCode === 23 || e.keyCode === 66;
 }
 
-export function YouTubeWatch({ videoId, onBack }: YouTubeWatchProps) {
+export function YouTubeWatch({ videoId, onBack, onPlayNext }: YouTubeWatchProps) {
   const { mode: controlMode } = useRemoteControlMode();
   const hostRef = useRef<HTMLDivElement>(null);
   const playerRef = useRef<YTPlayer | null>(null);
@@ -115,6 +126,15 @@ export function YouTubeWatch({ videoId, onBack }: YouTubeWatchProps) {
   const [focusIndex, setFocusIndex] = useState(1);
   const [pendingSeek, setPendingSeek] = useState<number | null>(null);
   const known = getKnownYouTubeVideo(videoId);
+  const queueItem = getYouTubeQueueItem(videoId);
+  const next = onPlayNext ? getYouTubeNext(videoId) : null;
+  const [upNextIn, setUpNextIn] = useState<number | null>(null);
+  const playNextRef = useRef<() => boolean>(() => false);
+  playNextRef.current = () => {
+    if (!next || !onPlayNext) return false;
+    onPlayNext(next.video);
+    return true;
+  };
   const [meta, setMeta] = useState<{ title: string; channel: string }>({
     title: known?.title ?? '',
     channel: known?.channel ?? '',
@@ -230,6 +250,14 @@ export function YouTubeWatch({ videoId, onBack }: YouTubeWatchProps) {
       published: '',
       live: false,
     };
+    if (queueItem) {
+      recordYouTubeShowProgress({
+        showKey: queueItem.showKey,
+        showName: queueItem.showName,
+        videoId,
+        label: queueItem.label,
+      });
+    }
     if (base.title) {
       recordYouTubeWatched({ ...base, title: base.title || title, channel: base.channel || channel });
       const interest = interestFromTitle(base.title);
@@ -237,6 +265,27 @@ export function YouTubeWatch({ videoId, onBack }: YouTubeWatchProps) {
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [playing]);
+
+  // ---- an episode ended: the next one after a countdown ----
+  const hasNext = Boolean(next);
+  useEffect(() => {
+    if (!ended || !hasNext) {
+      setUpNextIn(null);
+      return;
+    }
+    let left = UP_NEXT_SECONDS;
+    setUpNextIn(left);
+    const id = window.setInterval(() => {
+      left -= 1;
+      if (left <= 0) {
+        window.clearInterval(id);
+        playNextRef.current();
+      } else {
+        setUpNextIn(left);
+      }
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [ended, hasNext]);
 
   // ---- controls bar ----
   const clearHideTimer = () => {
@@ -348,6 +397,8 @@ export function YouTubeWatch({ videoId, onBack }: YouTubeWatchProps) {
       if (s.bar !== 'focus') {
         if (isSelect(e)) {
           if (e.repeat) return;
+          // Finished, with an episode after it: OK plays that one now
+          if (s.playerState === STATE_ENDED && playNextRef.current()) return;
           togglePlay();
           showBar('flash');
         } else if (key === 'ArrowLeft' || key === 'ArrowRight') {
@@ -494,10 +545,33 @@ export function YouTubeWatch({ videoId, onBack }: YouTubeWatchProps) {
               barVisible ? 'opacity-100' : 'opacity-0'
             }`}
           >
-            <p className="text-xs font-semibold tracking-wide text-[#FF4D5E] uppercase">YouTube</p>
+            <p className="text-xs font-semibold tracking-wide text-[#FF4D5E] uppercase">
+              {queueItem ? `${queueItem.showName} · ${queueItem.label}` : 'YouTube'}
+            </p>
             <h1 className="tv-yt-title mt-1 text-lg sm:text-2xl font-bold text-white line-clamp-2 max-w-4xl">{meta.title}</h1>
             {meta.channel && <p className="mt-0.5 text-sm text-zinc-300">{meta.channel}</p>}
           </div>
+
+          {/* Up next */}
+          {ended && next && upNextIn !== null && (
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="tv-yt-upnext absolute right-8 bottom-44 max-w-sm rounded-xl bg-black/85 border border-white/15 p-4 shadow-2xl"
+            >
+              <p className="text-xs font-semibold tracking-wide text-zinc-400 uppercase">Up next</p>
+              <p className="mt-1 text-lg font-bold text-white">{next.label}</p>
+              <p className="mt-1 text-sm text-zinc-300">Starts in {upNextIn}s · OK to play now · Back to the list</p>
+              <button
+                type="button"
+                tabIndex={-1}
+                onClick={() => playNextRef.current()}
+                className="mt-3 inline-flex items-center gap-2 min-h-[40px] px-4 rounded-lg bg-white text-black text-sm font-semibold cursor-pointer"
+              >
+                <SkipForward className="w-4 h-4" />
+                Play now
+              </button>
+            </div>
+          )}
 
           {/* Controls */}
           <div

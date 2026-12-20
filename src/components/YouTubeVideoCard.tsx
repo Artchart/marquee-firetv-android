@@ -9,6 +9,10 @@ interface YouTubeVideoCardProps {
   focusKey?: string;
   autoFocusTv?: boolean;
   subtitleOverride?: string;
+  /** Shown instead of the video's own title (e.g. "Episode 7") */
+  titleOverride?: string;
+  /** A small tag on the picture (e.g. "Watched") */
+  tag?: string;
 }
 
 // A YouTube video: wide picture (16:9), title, channel and views. Same structure as MovieCard
@@ -20,6 +24,8 @@ export function YouTubeVideoCard({
   focusKey,
   autoFocusTv = false,
   subtitleOverride,
+  titleOverride,
+  tag,
 }: YouTubeVideoCardProps) {
   const [imgFailed, setImgFailed] = useState(false);
   const subline = subtitleOverride ?? [video.views, video.published].filter(Boolean).join(' · ');
@@ -39,7 +45,7 @@ export function YouTubeVideoCard({
           onClick={onSelect}
           data-tv-focus-key={focusKey ?? `yt-${video.id}`}
           data-tv-autofocus={autoFocusTv ? 'true' : undefined}
-          aria-label={`Play ${video.title}`}
+          aria-label={`Play ${titleOverride ? `${titleOverride}: ` : ''}${video.title}`}
           className="w-full h-full block text-left cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E50914]"
         >
           {!imgFailed ? (
@@ -66,6 +72,12 @@ export function YouTubeVideoCard({
             </span>
           </div>
 
+          {tag && (
+            <span className="tv-video-card-tag absolute top-1.5 left-1.5 px-1.5 py-0.5 rounded bg-black/80 text-[11px] font-semibold text-zinc-200 leading-none">
+              {tag}
+            </span>
+          )}
+
           {(video.duration || video.live) && (
             <span
               className={`tv-video-card-badge absolute bottom-1.5 right-1.5 px-1.5 py-0.5 rounded text-[11px] font-semibold tabular-nums leading-none ${
@@ -86,7 +98,7 @@ export function YouTubeVideoCard({
         className="tv-card-meta mt-2.5 text-left cursor-pointer focus-visible:outline-none rounded-sm min-w-0"
       >
         <h3 className="tv-card-title tv-video-card-title text-sm font-semibold text-zinc-100 group-hover:text-white transition-colors line-clamp-2 leading-snug">
-          {video.title}
+          {titleOverride ?? video.title}
         </h3>
         <p className="tv-card-subline mt-0.5 text-xs text-zinc-400 truncate">{video.channel}</p>
         {subline && <p className="tv-card-secondary mt-0.5 text-[11px] text-zinc-500 truncate">{subline}</p>}
