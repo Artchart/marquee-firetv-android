@@ -992,6 +992,21 @@ export function useTvNavigation({
       let nextEl: HTMLElement | null = null;
 
       if (dir === 'left' || dir === 'right') {
+        // A row's header buttons (tabs, View All): Left / Right move between them and stop at the
+        // ends, never jumping down into another row
+        const headerControls = getRowHeaderControls(
+          activeEl.closest('[data-tv-row-header="true"]') ? getRowSection(activeEl) : null
+        );
+        const headerIdx = headerControls.indexOf(activeEl);
+        if (headerIdx !== -1) {
+          e.preventDefault();
+          const target = headerControls[dir === 'right' ? headerIdx + 1 : headerIdx - 1];
+          if (target) {
+            target.focus({ preventScroll: true });
+            scrollFocusedIntoView(target);
+          }
+          return;
+        }
         const currentRow = activeEl.closest<HTMLElement>('[data-tv-row]');
         if (currentRow) {
           nextEl = findNextInRow(activeEl, currentRow, dir);
