@@ -8,6 +8,8 @@ const INTERESTS_KEY = 'marquee-youtube-interests';
 const WATCHED_KEY = 'marquee-youtube-watched';
 const MAX_INTERESTS = 12;
 const MAX_WATCHED = 40;
+const SHOW_PROGRESS_KEY = 'marquee-youtube-show-progress';
+const MAX_SHOWS = 30;
 export const YOUTUBE_HISTORY_EVENT = 'marquee:youtube-history';
 
 export interface WatchedYouTubeVideo extends YouTubeVideo {
@@ -101,10 +103,29 @@ export function recordYouTubeWatched(video: YouTubeVideo): void {
   write(WATCHED_KEY, [{ ...video, watchedAt: Date.now() }, ...rest].slice(0, MAX_WATCHED));
 }
 
+/** The episode last played of a show (Full Episodes tab: "Continue · Episode 7") */
+export interface YouTubeShowProgress {
+  showKey: string;
+  showName: string;
+  videoId: string;
+  label: string;
+  at: number;
+}
+
+export function getYouTubeShowProgress(showKey: string): YouTubeShowProgress | null {
+  return read<YouTubeShowProgress>(SHOW_PROGRESS_KEY).find((p) => p && p.showKey === showKey) ?? null;
+}
+
+export function recordYouTubeShowProgress(progress: Omit<YouTubeShowProgress, 'at'>): void {
+  const rest = read<YouTubeShowProgress>(SHOW_PROGRESS_KEY).filter((p) => p && p.showKey !== progress.showKey);
+  write(SHOW_PROGRESS_KEY, [{ ...progress, at: Date.now() }, ...rest].slice(0, MAX_SHOWS));
+}
+
 export function clearYouTubeHistory(): void {
   try {
     localStorage.removeItem(INTERESTS_KEY);
     localStorage.removeItem(WATCHED_KEY);
+    localStorage.removeItem(SHOW_PROGRESS_KEY);
   } catch {
     // ignore
   }
@@ -117,7 +138,7 @@ export function useYouTubeHistoryVersion(): number {
   useEffect(() => {
     const bump = () => setVersion((v) => v + 1);
     const onStorage = (e: StorageEvent) => {
-      if (e.key === INTERESTS_KEY || e.key === WATCHED_KEY) bump();
+      if (e.key === INTERESTS_KEY || e.key === WATCHED_KEY || e.key === SHOW_PROGRESS_KEY) bump();
     };
     window.addEventListener(YOUTUBE_HISTORY_EVENT, bump);
     window.addEventListener('storage', onStorage);

@@ -1,8 +1,9 @@
-import { Loader2, Search as SearchIcon, X, Youtube } from 'lucide-react';
+import { ListVideo, Loader2, Search as SearchIcon, Video, X, Youtube } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useLoadMoreFocus } from '../hooks/useLoadMoreFocus';
 import { useEndPageRestore, usePageSnapshot } from '../hooks/usePageSnapshot';
 import {
+  looksLikeEpisodeTitle,
   rememberYouTubeVideos,
   searchYouTube,
   searchYouTubeMore,
@@ -15,6 +16,7 @@ import {
 } from '../utils/youtubeHistory';
 import { ContentRow } from './ContentRow';
 import { EmptyState, ErrorNotice } from './FeedbackStates';
+import { YouTubeEpisodes } from './YouTubeEpisodes';
 import { YouTubeForYouRow } from './YouTubeRows';
 import { YouTubeVideoCard } from './YouTubeVideoCard';
 
@@ -32,7 +34,11 @@ interface SearchState {
   loadingMore: boolean;
   error: string | null;
   loadMoreError: string | null;
+  /** The tab picked with the remote; null: chosen from the results (a show -> Full Episodes) */
+  tab: YouTubeTab | null;
 }
+
+type YouTubeTab = 'episodes' | 'videos';
 
 const EMPTY: SearchState = {
   query: '',
@@ -42,7 +48,11 @@ const EMPTY: SearchState = {
   loadingMore: false,
   error: null,
   loadMoreError: null,
+  tab: null,
 };
+
+// Shorts (under a minute) are never what the TV is for; live streams have no length
+const isShort = (v: YouTubeVideo) => !v.live && v.seconds > 0 && v.seconds < 60;
 
 const SEARCH_DELAY_MS = 600;
 
@@ -93,7 +103,14 @@ export function YouTubePage({ query, onQueryChange, onOpenVideo }: YouTubePagePr
       searchYouTube(trimmed, controller.signal)
         .then((r) => {
           rememberYouTubeVideos(r.videos);
-          setState({ ...EMPTY, query: trimmed, videos: r.videos, continuation: r.continuation });
+          // A tab picked while the results were loading stays picked
+          setState((prev) => ({
+            ...EMPTY,
+            query: trimmed,
+            videos: r.videos,
+            continuation: r.continuation,
+            tab: prev.query === trimmed ? prev.tab : null,
+          }));
         })
         .catch((err) => {
           if (controller.signal.aborted) return;
@@ -160,6 +177,13 @@ export function YouTubePage({ query, onQueryChange, onOpenVideo }: YouTubePagePr
     itemCount: state.videos.length,
   });
 
+  // Results that read like episodes ("Episode 4", "Ep 12", "قسط 3"): open on Full Episodes
+  const looksLikeShow =
+    state.videos.slice(0, 20).filter((v) => looksLikeEpisodeTitle(v.title)).length >= 2;
+  const tab: YouTubeTab = state.tab ?? (looksLikeShow ? 'episodes' : 'videos');
+  const pickTab = (next: YouTubeTab) => setState((prev) => ({ ...prev, tab: next }));
+  const videos = state.videos.filter((v) => !isShort(v));
+
   const openFromSearch = (video: YouTubeVideo) => {
     addYouTubeInterest(trimmed);
     onOpenVideo(video);
@@ -225,6 +249,48 @@ export function YouTubePage({ query, onQueryChange, onOpenVideo }: YouTubePagePr
       )}
 
       {trimmed && (
+        <div
+          data-tv-row="youtube-tabs"
+          className="tv-tab-group mt-5 inline-flex items-center gap-1 p-1 rounded-xl bg-[#121217] border border-white/10"
+        >
+          {(
+            [
+              { id: 'episodes', label: 'Full Episodes', icon: ListVideo },
+              { id: 'videos', label: 'All Videos', icon: Video },
+            ] as const
+          ).map(({ id, label, icon: Icon }) => (
+            <button
+              key={id}
+              type="button"
+              data-tv-focus-key={`youtube-tab-${id}`}
+              aria-pressed={tab === id}
+              onClick={() => pickTab(id)}
+              className={`tv-tab-btn min-h-[40px] px-4 py-1.5 rounded-lg text-sm font-semibold transition-colors inline-flex items-center gap-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E50914] ${
+                tab === id ? 'bg-[#E50914] text-white' : 'text-zinc-300 hover:text-white hover:bg-white/10'
+              }`}
+            >
+              <Icon className="w-4 h-4" />
+              {label}
+            </button>
+          ))}
+        </div>
+      )}
+
+      {trimmed && tab === 'episodes' && !state.loading && (
+        <div className="mt-7">
+          <YouTubeEpisodes
+            key={trimmed}
+            show={trimmed}
+            onOpenVideo={(video) => {
+              addYouTubeInterest(trimmed);
+              onOpenVideo(video);
+            }}
+            onShowAllVideos={() => pickTab('videos')}
+          />
+        </div>
+      )}
+
+      {trimmed && (tab === 'videos' || state.loading) && (
         <div className="mt-7">
           {state.loading && <VideoGridSkeleton />}
 
@@ -232,7 +298,7 @@ export function YouTubePage({ query, onQueryChange, onOpenVideo }: YouTubePagePr
             <ErrorNotice title="YouTube search isn't working right now" message={`${state.error} Movies and shows still work.`} />
           )}
 
-          {!state.loading && !state.error && state.query && state.videos.length === 0 && (
+          {!state.loading && !state.error && state.query && videos.length === 0 && (
             <EmptyState
               icon={<Youtube className="w-6 h-6" />}
               title={`No YouTube videos for "${state.query}"`}
@@ -242,7 +308,7 @@ export function YouTubePage({ query, onQueryChange, onOpenVideo }: YouTubePagePr
             />
           )}
 
-          {!state.loading && state.videos.length > 0 && (
+          {!state.loading && videos.length > 0 && (
             <>
               <p className="text-sm text-zinc-400 mb-5">
                 YouTube videos for <span className="text-white font-medium">&ldquo;{state.query}&rdquo;</span>
@@ -251,7 +317,7 @@ export function YouTubePage({ query, onQueryChange, onOpenVideo }: YouTubePagePr
                 ref={gridRef}
                 className="tv-video-grid grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-x-4 sm:gap-x-5 gap-y-6"
               >
-                {state.videos.map((video) => (
+                {videos.map((video) => (
                   <YouTubeVideoCard
                     key={video.id}
                     video={video}

@@ -912,9 +912,8 @@ function collectYouTubeResults(data: unknown): { videos: YouTubeVideo[]; continu
         continue;
       }
       if (key === 'continuationItemRenderer' && value && typeof value === 'object') {
-        const token = (value as { continuationEndpoint?: { continuationCommand?: { token?: unknown } } })
-          .continuationEndpoint?.continuationCommand?.token;
-        if (typeof token === 'string') continuation = token;
+        const token = continuationToken(value);
+        if (token) continuation = token;
         continue;
       }
       walk(value, depth + 1);
@@ -948,7 +947,7 @@ async function withYouTubeSlot<T>(run: () => Promise<T>): Promise<T> {
   }
 }
 
-async function askYouTubeOnce(body: Record<string, unknown>): Promise<unknown> {
+async function askYouTubeOnce(body: Record<string, unknown>, url: string): Promise<unknown> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     'User-Agent': YOUTUBE_USER_AGENT,
@@ -961,7 +960,7 @@ async function askYouTubeOnce(body: Record<string, unknown>): Promise<unknown> {
   if (youTubeVisitorId) headers['X-Goog-Visitor-Id'] = youTubeVisitorId;
   let response: globalThis.Response;
   try {
-    response = await fetch(YOUTUBE_SEARCH_URL, {
+    response = await fetch(url, {
       method: 'POST',
       headers,
       body: JSON.stringify(body),
@@ -989,7 +988,7 @@ async function askYouTubeOnce(body: Record<string, unknown>): Promise<unknown> {
   return data;
 }
 
-async function askYouTube(body: Record<string, unknown>): Promise<unknown> {
+async function askYouTube(body: Record<string, unknown>, url = YOUTUBE_SEARCH_URL): Promise<unknown> {
   let lastError: unknown;
   for (let attempt = 0; attempt <= YOUTUBE_RETRY_DELAYS_MS.length; attempt += 1) {
     if (attempt > 0) {
@@ -1000,7 +999,7 @@ async function askYouTube(body: Record<string, unknown>): Promise<unknown> {
         const context = body.context as { client: Record<string, unknown> };
         context.client.visitorData = youTubeVisitorId;
       }
-      return await withYouTubeSlot(() => askYouTubeOnce(body));
+      return await withYouTubeSlot(() => askYouTubeOnce(body, url));
     } catch (err) {
       lastError = err;
       // 400 means our request is wrong; asking again won't help
@@ -1012,9 +1011,11 @@ async function askYouTube(body: Record<string, unknown>): Promise<unknown> {
 
 async function searchYouTube(
   query: string,
-  continuation: string | null
+  continuation: string | null,
+  params: string = YOUTUBE_VIDEOS_ONLY
 ): Promise<{ videos: YouTubeVideo[]; continuation: string | null }> {
-  const cacheKey = `yt:${continuation ? `c:${continuation}` : `q:${query.toLowerCase()}`}`;
+  const filter = params === YOUTUBE_VIDEOS_ONLY ? '' : `${params}:`;
+  const cacheKey = `yt:${continuation ? `c:${continuation}` : `q:${filter}${query.toLowerCase()}`}`;
   const cached = getCached(cacheKey);
   if (cached !== null) return cached as { videos: YouTubeVideo[]; continuation: string | null };
   const pending = youTubeInFlight.get(cacheKey);
@@ -1030,7 +1031,7 @@ async function searchYouTube(
     if (continuation) body.continuation = continuation;
     else {
       body.query = query;
-      body.params = YOUTUBE_VIDEOS_ONLY;
+      body.params = params;
     }
     try {
       const result = collectYouTubeResults(await askYouTube(body));
@@ -1051,6 +1052,557 @@ async function searchYouTube(
     return await run;
   } finally {
     youTubeInFlight.delete(cacheKey);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// YouTube "Full Episodes": a drama's episodes in order (Episode 1, 2, 3...).
+//
+// 1. The channel's own "all episodes" playlist, when one matches the show (its order is the most
+//    reliable), read in pages.
+// 2. Plus searches for "<show> episode" (long videos, and all videos), read for episode numbers.
+// 3. A few searches for "<show> episode N" for missing numbers.
+// Trailers, promos, teasers, clips, songs, Shorts and short videos are left out. One video per
+// episode: the show's main channel first, then the most viewed. Episodes split in parts keep their
+// parts together, in order. The whole answer is cached for 6 hours.
+// ---------------------------------------------------------------------------
+
+const YOUTUBE_BROWSE_URL = 'https://www.youtube.com/youtubei/v1/browse?prettyPrint=false';
+const YOUTUBE_PLAYLISTS_ONLY = 'EgIQAw%3D%3D';
+const YOUTUBE_LONG_VIDEOS = 'EgQQARgC'; // videos over 20 minutes
+const EPISODES_TTL_MS = 6 * 60 * 60 * 1000;
+const EPISODE_MIN_SECONDS = 15 * 60;
+const EPISODE_PART_MIN_SECONDS = 6 * 60;
+const EPISODE_PLAYLIST_PAGES = 4;
+const EPISODE_GAP_SEARCHES = 3;
+
+interface YouTubePlaylist {
+  id: string;
+  title: string;
+  channel: string;
+  count: number;
+}
+
+interface YouTubeEpisode {
+  season: number;
+  number: number;
+  label: string; // "Episode 12", "Episodes 12–13", "Last Episode"
+  parts: YouTubeVideo[]; // one video, or Part 1, Part 2... in order
+}
+
+interface YouTubeEpisodesResult {
+  show: string;
+  playlist: YouTubePlaylist | null;
+  channel: string;
+  seasons: Array<{ season: number; episodes: YouTubeEpisode[]; missing: number[] }>;
+  others: YouTubeVideo[];
+}
+
+interface EpisodeInfo {
+  season: number | null;
+  number: number | null;
+  to: number | null;
+  last: boolean;
+  part: number | null;
+}
+
+interface EpisodeCandidate {
+  video: YouTubeVideo;
+  fromPlaylist: boolean;
+  info: EpisodeInfo;
+}
+
+const youTubeEpisodesInFlight = new Map<string, Promise<YouTubeEpisodesResult>>();
+
+function youTubeBody(): Record<string, unknown> {
+  return {
+    context: {
+      client: { clientName: 'WEB', clientVersion: YOUTUBE_CLIENT_VERSION, hl: 'en', gl: 'IN' },
+      user: { enableSafetyMode: true },
+    },
+  };
+}
+
+// Urdu, Arabic and Hindi digits read as 0-9
+function plainDigits(text: string): string {
+  return text
+    .replace(/[\u06F0-\u06F9]/g, (d) => String(d.charCodeAt(0) - 0x06f0))
+    .replace(/[\u0660-\u0669]/g, (d) => String(d.charCodeAt(0) - 0x0660))
+    .replace(/[\u0966-\u096F]/g, (d) => String(d.charCodeAt(0) - 0x0966));
+}
+
+function compactText(text: string): string {
+  return plainDigits(text.toLowerCase()).replace(/[^\p{L}\p{N}]+/gu, '');
+}
+
+// "sitting de baway full episodes" -> "sitting de baway"
+function showNameFromQuery(query: string): string {
+  const name = query
+    .replace(/\b(full|all|complete|episodes?|eps?|epi|drama|serial|series|latest|new|hd|urdu|hindi)\b/gi, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  return name || query.trim();
+}
+
+const SHOW_FILLER_WORDS = new Set(['the', 'a', 'an', 'of', 'and', 'drama', 'serial', 'series', 'episode', 'episodes']);
+
+function titleMatchesShow(title: string, show: string): boolean {
+  const t = compactText(title);
+  const whole = compactText(show);
+  if (whole && t.includes(whole)) return true;
+  const words = plainDigits(show.toLowerCase())
+    .split(/[^\p{L}\p{N}]+/u)
+    .filter((w) => w.length >= 2 && !SHOW_FILLER_WORDS.has(w));
+  if (words.length === 0) return false;
+  const found = words.filter((w) => t.includes(w)).length;
+  return found === words.length || (words.length >= 3 && found >= words.length - 1);
+}
+
+// Not an episode: trailers, promos, clips, songs, reactions... (unless the word is in the show's name)
+const NOT_EPISODE_WORDS =
+  /#shorts|\b(promos?|teasers?|trailers?|ost|title songs?|songs?|lyrics?|clips?|best scenes?|scenes?|reviews?|reactions?|reacts?|shorts|bts|behind the scenes|making of|highlights?|previews?|coming soon|interviews?|recap|explained|status|whatsapp|tiktok|funny moments|bloopers|spoilers?|mashup|edit|fan ?made)\b/gi;
+
+function isNotEpisode(title: string, show: string): boolean {
+  const showLower = show.toLowerCase();
+  for (const m of title.matchAll(NOT_EPISODE_WORDS)) {
+    if (!showLower.includes(m[0].toLowerCase())) return true;
+  }
+  return false;
+}
+
+const WORD_NUMBERS: Record<string, number> = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6 };
+
+function readEpisodeInfo(rawTitle: string): EpisodeInfo {
+  const t = plainDigits(rawTitle.toLowerCase());
+  const info: EpisodeInfo = { season: null, number: null, to: null, last: false, part: null };
+  // Daily soaps pass 1000 episodes; a year ("Episode 2024") is not an episode number
+  const okNumber = (n: number) => n >= 1 && n <= 4999 && !(n >= 1990 && n <= 2035);
+
+  const se = t.match(/\bs(\d{1,2})\s*[-:.]?\s*e(?:p(?:isode)?)?\s*[-:.]?\s*(\d{1,4})\b/);
+  if (se && okNumber(Number(se[2]))) {
+    info.season = Number(se[1]);
+    info.number = Number(se[2]);
+  }
+  if (info.season === null) {
+    const season = t.match(/\bseason\s*[-:#]?\s*(\d{1,2})\b/) || t.match(/\b(\d{1,2})(?:st|nd|rd|th)\s+season\b/);
+    if (season) info.season = Number(season[1]);
+  }
+
+  if (info.number === null) {
+    const patterns = [
+      /\b(?:episode|episod|epi|eps|ep)\s*(?:no\.?|number|#)?\s*[-:.#]?\s*(\d{1,4})(?!\d)/,
+      /\b(\d{1,4})(?:st|nd|rd|th)?\s+episode\b/,
+      /قسط\s*(?:نمبر)?\s*[-:#]?\s*(\d{1,4})/,
+      /(\d{1,4})\s*(?:ویں|واں|وی)?\s*قسط/,
+      /(?:एपिसोड|एपीसोड|एपिसॉड)\s*(?:नंबर)?\s*[-:#]?\s*(\d{1,4})/,
+    ];
+    for (const re of patterns) {
+      const m = t.match(re);
+      if (m && okNumber(Number(m[1]))) {
+        info.number = Number(m[1]);
+        // "Episode 12 & 13" / "Ep 12-13": one video for two episodes
+        const rest = t.slice((m.index ?? 0) + m[0].length);
+        const range = rest.match(
+          /^\s*(?:&|and|\+|to|-|–)\s*(\d{1,4})(?!\s*(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|th|st|nd|rd|\d|\/|\.\d))/
+        );
+        if (range && Number(range[1]) === info.number + 1) info.to = Number(range[1]);
+        break;
+      }
+    }
+  }
+
+  const secondLast = /\b(2nd|second|3rd|third)\s+last\b/.test(t);
+  info.last = !secondLast && /\b(last|final)\s+(episode|ep|epi)\b|آخری\s*قسط|अंतिम\s*एपिसोड/.test(t);
+
+  const part =
+    t.match(/\bpart\s*[-:#]?\s*(\d{1,2})\b/) ||
+    t.match(/\bpt\.?\s*(\d{1,2})\b/) ||
+    t.match(/\b(\d)(?:st|nd|rd|th)\s+part\b/) ||
+    t.match(/حصہ\s*(\d{1,2})/);
+  if (part) info.part = Number(part[1]);
+  else {
+    const wordPart = t.match(/\bpart\s+(one|two|three|four|five|six)\b/);
+    if (wordPart) info.part = WORD_NUMBERS[wordPart[1]];
+  }
+  return info;
+}
+
+function viewsNumber(views: string): number {
+  const m = views.replace(/,/g, '').match(/([\d.]+)\s*([KMB])?/i);
+  if (!m) return 0;
+  const n = Number(m[1]);
+  const unit = (m[2] || '').toUpperCase();
+  return n * (unit === 'B' ? 1e9 : unit === 'M' ? 1e6 : unit === 'K' ? 1e3 : 1);
+}
+
+function continuationToken(value: unknown): string | null {
+  const v = value as {
+    continuationEndpoint?: {
+      continuationCommand?: { token?: unknown };
+      commandExecutorCommand?: { commands?: Array<{ continuationCommand?: { token?: unknown } }> };
+    };
+  };
+  const direct = v?.continuationEndpoint?.continuationCommand?.token;
+  if (typeof direct === 'string') return direct;
+  for (const c of v?.continuationEndpoint?.commandExecutorCommand?.commands ?? []) {
+    if (typeof c?.continuationCommand?.token === 'string') return c.continuationCommand.token;
+  }
+  return null;
+}
+
+// Playlists in a search answer (both of YouTube's layouts: playlistRenderer and lockupViewModel)
+function collectYouTubePlaylists(data: unknown): YouTubePlaylist[] {
+  const out: YouTubePlaylist[] = [];
+  const seen = new Set<string>();
+  const add = (p: YouTubePlaylist) => {
+    if (!/^[\w-]{10,64}$/.test(p.id) || !p.title || seen.has(p.id)) return;
+    seen.add(p.id);
+    out.push(p);
+  };
+  const countFrom = (text: string) => {
+    const m = text.replace(/,/g, '').match(/(\d+)\s*(?:videos?|episodes?)/i);
+    return m ? Number(m[1]) : 0;
+  };
+  const walk = (node: unknown, depth: number) => {
+    if (!node || typeof node !== 'object' || depth > 40) return;
+    for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
+      if (key === 'chipCloudRenderer' || key === 'searchFilterOptionsDialogRenderer' || key === 'topbar') continue;
+      if (key === 'playlistRenderer' && value && typeof value === 'object') {
+        const v = value as Record<string, unknown>;
+        add({
+          id: typeof v.playlistId === 'string' ? v.playlistId : '',
+          title: ytText(v.title).trim(),
+          channel: ytText(v.shortBylineText) || ytText(v.longBylineText),
+          count: Number(v.videoCount) || countFrom(ytText(v.videoCountText)),
+        });
+        continue;
+      }
+      if (key === 'lockupViewModel' && value && typeof value === 'object') {
+        const v = value as {
+          contentId?: unknown;
+          contentType?: unknown;
+          metadata?: {
+            lockupMetadataViewModel?: {
+              title?: { content?: unknown };
+              metadata?: { contentMetadataViewModel?: { metadataRows?: Array<{ metadataParts?: Array<{ text?: { content?: unknown } }> }> } };
+            };
+          };
+        };
+        if (String(v.contentType ?? '').includes('PLAYLIST')) {
+          const meta = v.metadata?.lockupMetadataViewModel;
+          const firstPart = meta?.metadata?.contentMetadataViewModel?.metadataRows?.[0]?.metadataParts?.[0]?.text?.content;
+          add({
+            id: typeof v.contentId === 'string' ? v.contentId : '',
+            title: typeof meta?.title?.content === 'string' ? meta.title.content.trim() : '',
+            channel: typeof firstPart === 'string' ? firstPart : '',
+            count: countFrom(JSON.stringify(value).slice(0, 20000)),
+          });
+        }
+        continue;
+      }
+      walk(value, depth + 1);
+    }
+  };
+  walk(data, 0);
+  return out;
+}
+
+// The videos of a playlist page (playlistVideoRenderer), and the token for the next page
+function collectPlaylistVideos(data: unknown): { videos: YouTubeVideo[]; continuation: string | null } {
+  const videos: YouTubeVideo[] = [];
+  const seen = new Set<string>();
+  let continuation: string | null = null;
+  const walk = (node: unknown, depth: number) => {
+    if (!node || typeof node !== 'object' || depth > 40) return;
+    for (const [key, value] of Object.entries(node as Record<string, unknown>)) {
+      if (key === 'playlistVideoRenderer' && value && typeof value === 'object') {
+        const v = value as Record<string, unknown>;
+        const id = typeof v.videoId === 'string' ? v.videoId : '';
+        const title = ytText(v.title).trim();
+        if (!/^[\w-]{11}$/.test(id) || !title || v.isPlayable === false || seen.has(id)) continue;
+        let duration = ytText(v.lengthText);
+        const secondsRaw = Number(v.lengthSeconds);
+        if (!duration && secondsRaw > 0) {
+          const h = Math.floor(secondsRaw / 3600);
+          const m = Math.floor((secondsRaw % 3600) / 60);
+          const sec = String(secondsRaw % 60).padStart(2, '0');
+          duration = h ? `${h}:${String(m).padStart(2, '0')}:${sec}` : `${m}:${sec}`;
+        }
+        const infoParts = ytText(v.videoInfo).split(/\s*[•·]\s*/);
+        seen.add(id);
+        videos.push({
+          id,
+          title,
+          channel: ytText(v.shortBylineText),
+          duration,
+          seconds: secondsRaw > 0 ? secondsRaw : ytSeconds(duration),
+          views: ytShortViews(infoParts[0] || '', ''),
+          published: infoParts[1] || '',
+          live: false,
+        });
+        continue;
+      }
+      if (key === 'continuationItemRenderer' && value && typeof value === 'object') {
+        const token = continuationToken(value);
+        if (token) continuation = token;
+        continue;
+      }
+      walk(value, depth + 1);
+    }
+  };
+  walk(data, 0);
+  return { videos, continuation };
+}
+
+// One cached YouTube request (search or playlist page), with the last good answer kept 3 days
+async function cachedYouTubeCall<T>(cacheKey: string, url: string, body: Record<string, unknown>, parse: (data: unknown) => T): Promise<T> {
+  const cached = getCached(cacheKey);
+  if (cached !== null) return cached as T;
+  try {
+    const result = parse(await askYouTube(body, url));
+    setCached(cacheKey, result, YOUTUBE_SEARCH_TTL_MS);
+    setCached(`stale:${cacheKey}`, result, YOUTUBE_STALE_TTL_MS);
+    return result;
+  } catch (err) {
+    const stale = getCached(`stale:${cacheKey}`);
+    if (stale !== null) {
+      youTubeStatus.staleServedAt = Date.now();
+      return stale as T;
+    }
+    throw err;
+  }
+}
+
+function searchYouTubePlaylists(query: string): Promise<YouTubePlaylist[]> {
+  return cachedYouTubeCall(
+    `ytpl-search:${query.toLowerCase()}`,
+    YOUTUBE_SEARCH_URL,
+    { ...youTubeBody(), query, params: YOUTUBE_PLAYLISTS_ONLY },
+    collectYouTubePlaylists
+  );
+}
+
+function fetchPlaylistPage(playlistId: string, continuation: string | null) {
+  const body = continuation ? { ...youTubeBody(), continuation } : { ...youTubeBody(), browseId: `VL${playlistId}` };
+  return cachedYouTubeCall(
+    `ytpl:${continuation ? `c:${continuation}` : playlistId}`,
+    YOUTUBE_BROWSE_URL,
+    body,
+    collectPlaylistVideos
+  );
+}
+
+// How much a playlist looks like "all episodes of this show" (0: not at all)
+function playlistScore(p: YouTubePlaylist, show: string): number {
+  if (!titleMatchesShow(p.title, show)) return 0;
+  if (isNotEpisode(p.title, show)) return 0;
+  let score = 1;
+  if (/\b(all\s+)?episodes?\b|\bep\b|\bfull\b|قسط|एपिसोड/i.test(p.title)) score += 2;
+  if (p.count >= 5) score += 1;
+  score += Math.min(p.count, 200) / 200;
+  return score;
+}
+
+async function readPlaylistVideos(playlistId: string): Promise<YouTubeVideo[]> {
+  const videos: YouTubeVideo[] = [];
+  let continuation: string | null = null;
+  for (let page = 0; page < EPISODE_PLAYLIST_PAGES; page += 1) {
+    const r: { videos: YouTubeVideo[]; continuation: string | null } | null = await fetchPlaylistPage(playlistId, continuation).catch(() => null);
+    if (!r) break;
+    videos.push(...r.videos);
+    if (!r.continuation || r.videos.length === 0) break;
+    continuation = r.continuation;
+  }
+  return videos;
+}
+
+function episodeCandidates(videos: YouTubeVideo[], show: string, fromPlaylist: boolean): EpisodeCandidate[] {
+  const out: EpisodeCandidate[] = [];
+  for (const video of videos) {
+    if (video.live) continue;
+    if (!fromPlaylist && !titleMatchesShow(video.title, show)) continue;
+    if (isNotEpisode(video.title, show)) continue;
+    const info = readEpisodeInfo(video.title);
+    const min = info.part !== null ? EPISODE_PART_MIN_SECONDS : EPISODE_MIN_SECONDS;
+    if (video.seconds > 0 ? video.seconds < min : !fromPlaylist) continue;
+    out.push({ video, fromPlaylist, info });
+  }
+  return out;
+}
+
+// Sorts the candidates into numbered episodes per season, one video (or one set of parts) each
+function buildEpisodes(show: string, candidates: EpisodeCandidate[], playlist: YouTubePlaylist | null): YouTubeEpisodesResult {
+  const numbered = candidates.filter((c) => c.info.number !== null || c.info.last);
+  // The show's main channel: the one with the most numbered episodes (playlist ones count double)
+  const channelCounts = new Map<string, number>();
+  for (const c of numbered) {
+    if (!c.video.channel) continue;
+    channelCounts.set(c.video.channel, (channelCounts.get(c.video.channel) ?? 0) + (c.fromPlaylist ? 2 : 1));
+  }
+  let mainChannel = playlist?.channel ?? '';
+  let best = 0;
+  for (const [channel, n] of channelCounts) {
+    if (n > best) {
+      best = n;
+      mainChannel = channel;
+    }
+  }
+  const rank = (c: EpisodeCandidate) =>
+    (c.video.channel === mainChannel ? 4e12 : 0) + (c.fromPlaylist ? 2e12 : 0) + viewsNumber(c.video.views);
+
+  const seasonOf = (c: EpisodeCandidate) => c.info.season ?? 1;
+  const maxBySeason = new Map<number, number>();
+  for (const c of numbered) {
+    if (c.info.number === null) continue;
+    const top = c.info.to ?? c.info.number;
+    maxBySeason.set(seasonOf(c), Math.max(maxBySeason.get(seasonOf(c)) ?? 0, top));
+  }
+
+  const groups = new Map<string, { season: number; number: number; last: boolean; to: number | null; items: EpisodeCandidate[] }>();
+  for (const c of numbered) {
+    const season = seasonOf(c);
+    // "Last Episode" with no number: after the highest numbered one
+    const number = c.info.number ?? (maxBySeason.get(season) ?? 0) + 1;
+    const key = `${season}|${number}`;
+    let g = groups.get(key);
+    if (!g) {
+      g = { season, number, last: false, to: null, items: [] };
+      groups.set(key, g);
+    }
+    g.items.push(c);
+    if (c.info.last) g.last = true;
+  }
+
+  const used = new Set<string>();
+  const covered = new Map<number, Set<number>>();
+  const bySeason = new Map<number, YouTubeEpisode[]>();
+  for (const g of groups.values()) {
+    const sorted = [...g.items].sort((a, b) => rank(b) - rank(a));
+    const whole = sorted.filter((c) => c.info.part === null);
+    let parts: EpisodeCandidate[];
+    if (whole.length > 0) {
+      parts = [whole[0]];
+    } else {
+      // Parts of one upload: the best part's channel, one video per part number
+      const channel = sorted[0].video.channel;
+      const byPart = new Map<number, EpisodeCandidate>();
+      for (const c of sorted) {
+        if (c.video.channel !== channel || c.info.part === null || byPart.has(c.info.part)) continue;
+        byPart.set(c.info.part, c);
+      }
+      parts = [...byPart.entries()].sort((a, b) => a[0] - b[0]).map(([, c]) => c);
+    }
+    const to = parts[0].info.to;
+    for (const c of parts) used.add(c.video.id);
+    const set = covered.get(g.season) ?? new Set<number>();
+    for (let n = g.number; n <= (to ?? g.number); n += 1) set.add(n);
+    covered.set(g.season, set);
+    const label =
+      g.last && parts[0].info.number === null
+        ? 'Last Episode'
+        : to
+          ? `Episodes ${g.number}–${to}`
+          : g.last
+            ? `Episode ${g.number} (Last)`
+            : `Episode ${g.number}`;
+    const list = bySeason.get(g.season) ?? [];
+    list.push({ season: g.season, number: g.number, label, parts: parts.map((c) => c.video) });
+    bySeason.set(g.season, list);
+  }
+
+  const seasons = [...bySeason.entries()]
+    .sort((a, b) => a[0] - b[0])
+    .map(([season, episodes]) => {
+      episodes.sort((a, b) => a.number - b.number);
+      const max = Math.max(0, ...episodes.map((e) => e.number));
+      const set = covered.get(season) ?? new Set<number>();
+      const missing: number[] = [];
+      // Long daily soaps: too many to list
+      if (max <= 400) for (let n = 1; n <= max; n += 1) if (!set.has(n)) missing.push(n);
+      return { season, episodes, missing };
+    });
+
+  const others = candidates
+    .filter((c) => !used.has(c.video.id) && c.info.number === null && !c.info.last && c.info.part === null)
+    .filter((c, i, all) => all.findIndex((o) => o.video.id === c.video.id) === i)
+    .sort((a, b) => rank(b) - rank(a))
+    .slice(0, 24)
+    .map((c) => c.video);
+
+  return { show, playlist, channel: mainChannel, seasons, others };
+}
+
+async function findYouTubeEpisodes(query: string): Promise<YouTubeEpisodesResult> {
+  const show = showNameFromQuery(query);
+  const cacheKey = `yteps:${compactText(show)}`;
+  const cached = getCached(cacheKey);
+  if (cached !== null) return cached as YouTubeEpisodesResult;
+  const pending = youTubeEpisodesInFlight.get(cacheKey);
+  if (pending) return pending;
+
+  const run = (async () => {
+    const episodeQuery = `${show} episode`;
+    const [playlists, longPage, allPage] = await Promise.all([
+      searchYouTubePlaylists(`${show} all episodes`).catch(() => [] as YouTubePlaylist[]),
+      searchYouTube(episodeQuery, null, YOUTUBE_LONG_VIDEOS).catch(() => null),
+      searchYouTube(episodeQuery, null).catch(() => null),
+    ]);
+    if (!longPage && !allPage && playlists.length === 0) {
+      throw new YouTubeError(502, 'YOUTUBE_UNAVAILABLE', "YouTube search isn't working right now.");
+    }
+
+    let candidates: EpisodeCandidate[] = [];
+    let playlist: YouTubePlaylist | null = null;
+    const ranked = playlists
+      .map((p) => ({ p, score: playlistScore(p, show) }))
+      .filter((x) => x.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 2);
+    for (const { p } of ranked) {
+      const fromList = episodeCandidates(await readPlaylistVideos(p.id), show, true);
+      if (fromList.filter((c) => c.info.number !== null).length >= 3) {
+        playlist = p;
+        candidates = fromList;
+        break;
+      }
+    }
+
+    const searchVideos = [...(longPage?.videos ?? []), ...(allPage?.videos ?? [])];
+    if (longPage?.continuation) {
+      const more = await searchYouTube(episodeQuery, longPage.continuation, YOUTUBE_LONG_VIDEOS).catch(() => null);
+      if (more) searchVideos.push(...more.videos);
+    }
+    const known = new Set(candidates.map((c) => c.video.id));
+    for (const c of episodeCandidates(searchVideos, show, false)) {
+      if (!known.has(c.video.id)) {
+        known.add(c.video.id);
+        candidates.push(c);
+      }
+    }
+
+    let result = buildEpisodes(show, candidates, playlist);
+    // A few missing numbers: look for each one
+    const main = [...result.seasons].sort((a, b) => b.episodes.length - a.episodes.length)[0];
+    if (main && main.episodes.length >= 3 && main.missing.length > 0) {
+      for (const n of main.missing.slice(0, EPISODE_GAP_SEARCHES)) {
+        const r = await searchYouTube(`${show} episode ${n}`, null).catch(() => null);
+        for (const c of episodeCandidates(r?.videos ?? [], show, false)) {
+          if (!known.has(c.video.id)) {
+            known.add(c.video.id);
+            candidates.push(c);
+          }
+        }
+      }
+      result = buildEpisodes(show, candidates, playlist);
+    }
+    setCached(cacheKey, result, EPISODES_TTL_MS);
+    return result;
+  })();
+  youTubeEpisodesInFlight.set(cacheKey, run);
+  try {
+    return await run;
+  } finally {
+    youTubeEpisodesInFlight.delete(cacheKey);
   }
 }
 
@@ -1195,6 +1747,32 @@ async function startServer(): Promise<void> {
     }
     try {
       const result = await searchYouTube(query, cont || null);
+      youTubeStatus.lastOkAt = Date.now();
+      res.setHeader('Cache-Control', 'private, max-age=600');
+      res.json(result);
+    } catch (err) {
+      const status = err instanceof YouTubeError ? err.status : 502;
+      const code = err instanceof YouTubeError ? err.code : 'YOUTUBE_UNAVAILABLE';
+      const message = err instanceof Error ? err.message : "YouTube search isn't working right now.";
+      youTubeStatus.lastErrorAt = Date.now();
+      youTubeStatus.lastError = message;
+      res.status(status).json({ code, error: message });
+    }
+  });
+
+  // A show's full episodes in order: ?q=show name (see findYouTubeEpisodes)
+  app.get('/api/youtube/episodes', async (req: Request, res: Response) => {
+    const query = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    if (!query) {
+      res.json({ show: '', playlist: null, channel: '', seasons: [], others: [] });
+      return;
+    }
+    if (query.length > 120) {
+      res.status(400).json({ code: 'INVALID_QUERY', error: 'Search is too long.' });
+      return;
+    }
+    try {
+      const result = await findYouTubeEpisodes(query);
       youTubeStatus.lastOkAt = Date.now();
       res.setHeader('Cache-Control', 'private, max-age=600');
       res.json(result);
