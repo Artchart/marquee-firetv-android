@@ -225,15 +225,24 @@ function isAccessControlEnabled(): boolean {
 }
 
 // "name code" or "name code 3" (3 = how many TVs; codes are 4+ characters, so a 1-2 digit
-// number at the end is always the limit)
+// number at the end is always the limit). "5 tvs", "5tv", "tvs 5", "tvs=5", "x5", "(5)" work too.
+const LIMIT_TOKEN = /^\(?(?:x|tvs?[:=]?)?(\d{1,2})(?:tvs?|x)?\)?$/i;
 function parseAccessList(text: string, into: Map<string, AccessEntry>): void {
   for (const rawLine of text.split(/[\r\n,]+/)) {
     const line = rawLine.trim();
     if (!line || line.startsWith('#')) continue;
     const parts = line.split(/\s+/);
     let limit: number | null = null;
-    if (parts.length >= 2 && /^\d{1,2}$/.test(parts[parts.length - 1])) {
+    const last = () => parts[parts.length - 1];
+    if (parts.length >= 3 && /^\(?tvs?\)?$/i.test(last()) && /^\d{1,2}$/.test(parts[parts.length - 2])) {
+      parts.pop(); // "5 tvs"
       limit = Number(parts.pop());
+    } else if (parts.length >= 3 && /^\d{1,2}$/.test(last()) && /^tvs?[:=]?$/i.test(parts[parts.length - 2])) {
+      limit = Number(parts.pop()); // "tvs 5"
+      parts.pop();
+    } else if (parts.length >= 2 && LIMIT_TOKEN.test(last())) {
+      limit = Number(last().match(LIMIT_TOKEN)![1]);
+      parts.pop();
     }
     const code = normalizeAccessCode(parts[parts.length - 1]);
     if (code.length < 4) continue;
@@ -684,7 +693,7 @@ async function checkDeviceForCode(
     scheduleDeviceSave();
   }
   if (entry.owner) return null;
-  const limit = entry.limit ?? defaultDeviceLimit();
+  let limit = entry.limit ?? defaultDeviceLimit();
   if (limit === 0) return null;
   const id = cleanDeviceId(req.headers[DEVICE_HEADER]);
   if (!id) return null; // very old pages don't send one: not counted
@@ -732,6 +741,19 @@ async function checkDeviceForCode(
       code: 'DEVICE_REMOVED',
       error: 'This TV was removed from this access code. Type the code again to use it here.',
     };
+  }
+  // Full: the gist may have just been edited (a higher number for this code), so read it again
+  // now (at most every 20 seconds) instead of waiting for the hourly refresh
+  if (list.length >= limit && deviceLimitsActive() && hasRemoteAccessList()) {
+    if (Date.now() - accessList.lastAttemptAt > ACCESS_RECHECK_MIN_MS && !accessList.loading) {
+      accessList.loading = reloadAccessList().finally(() => {
+        accessList.loading = null;
+      });
+    }
+    if (accessList.loading) await accessList.loading;
+    const fresh = accessList.codes.get(code);
+    if (fresh) limit = fresh.limit ?? defaultDeviceLimit();
+    if (limit === 0) limit = Number.POSITIVE_INFINITY;
   }
   if (list.length >= limit && deviceLimitsActive()) {
     return {
