@@ -528,6 +528,114 @@ const smashystreamAdapter: VideoProviderAdapter = {
   },
 };
 
+const cinesrcAdapter: VideoProviderAdapter = {
+  id: 'cinesrc',
+  name: 'CineSrc',
+  enabled: true,
+  status: 'enabled',
+  statusLabel: 'Active',
+  supportedTypes: ['movie', 'tv'],
+  allowedOrigin: 'https://cinesrc.st',
+  supportsProgressTracking: false,
+  audioCapabilities: {
+    hasNativeAudioMenu: true,
+    exposesAudioTracksApi: false,
+    exposesSeparateSourcesApi: false,
+    supportsResumeOnSwitch: false,
+  },
+  embedConfig: DEFAULT_EMBED_CONFIG,
+  resolveMovieUrl: (tmdbId) => {
+    if (!isValidPositiveInt(tmdbId)) {
+      return { ok: false, error: 'Invalid TMDB movie ID.' };
+    }
+    return validateApprovedUrl(
+      `https://cinesrc.st/embed/movie/${tmdbId}`,
+      'https://cinesrc.st'
+    );
+  },
+  resolveTvUrl: (tmdbId, season, episode) => {
+    if (!isValidPositiveInt(tmdbId) || !isValidPositiveInt(season) || !isValidPositiveInt(episode)) {
+      return { ok: false, error: 'CineSrc requires valid positive season and episode numbers.' };
+    }
+    return validateApprovedUrl(
+      `https://cinesrc.st/embed/tv/${tmdbId}?s=${season}&e=${episode}`,
+      'https://cinesrc.st'
+    );
+  },
+};
+
+const videasyAdapter: VideoProviderAdapter = {
+  id: 'videasy',
+  name: 'Videasy',
+  enabled: true,
+  status: 'enabled',
+  statusLabel: 'Active',
+  supportedTypes: ['movie', 'tv'],
+  allowedOrigin: 'https://videasy.xyz',
+  supportsProgressTracking: false,
+  audioCapabilities: {
+    hasNativeAudioMenu: true,
+    exposesAudioTracksApi: false,
+    exposesSeparateSourcesApi: false,
+    supportsResumeOnSwitch: false,
+  },
+  embedConfig: DEFAULT_EMBED_CONFIG,
+  resolveMovieUrl: (tmdbId) => {
+    if (!isValidPositiveInt(tmdbId)) {
+      return { ok: false, error: 'Invalid TMDB movie ID.' };
+    }
+    return validateApprovedUrl(
+      `https://videasy.xyz/embed/movie/${tmdbId}`,
+      'https://videasy.xyz'
+    );
+  },
+  resolveTvUrl: (tmdbId, season, episode) => {
+    if (!isValidPositiveInt(tmdbId) || !isValidPositiveInt(season) || !isValidPositiveInt(episode)) {
+      return { ok: false, error: 'Videasy requires valid positive season and episode numbers.' };
+    }
+    return validateApprovedUrl(
+      `https://videasy.xyz/embed/tv/${tmdbId}/${season}/${episode}`,
+      'https://videasy.xyz'
+    );
+  },
+};
+
+const vidfastAdapter: VideoProviderAdapter = {
+  id: 'vidfast',
+  name: 'VidFast',
+  enabled: true,
+  status: 'enabled',
+  statusLabel: 'Active',
+  supportedTypes: ['movie', 'tv'],
+  allowedOrigin: 'https://vidfast.vc',
+  supportsProgressTracking: false,
+  audioCapabilities: {
+    hasNativeAudioMenu: true,
+    exposesAudioTracksApi: false,
+    exposesSeparateSourcesApi: false,
+    supportsResumeOnSwitch: false,
+  },
+  embedConfig: DEFAULT_EMBED_CONFIG,
+  resolveMovieUrl: (tmdbId) => {
+    if (!isValidPositiveInt(tmdbId)) {
+      return { ok: false, error: 'Invalid TMDB movie ID.' };
+    }
+    return validateApprovedUrl(
+      `https://vidfast.vc/movie/${tmdbId}`,
+      'https://vidfast.vc'
+    );
+  },
+  resolveTvUrl: (tmdbId, season, episode) => {
+    if (!isValidPositiveInt(tmdbId) || !isValidPositiveInt(season) || !isValidPositiveInt(episode)) {
+      return { ok: false, error: 'VidFast requires valid positive season and episode numbers.' };
+    }
+    return validateApprovedUrl(
+      `https://vidfast.vc/tv/${tmdbId}/${season}/${episode}`,
+      'https://vidfast.vc'
+    );
+  },
+};
+
 export const VIDEO_PROVIDERS: readonly VideoProviderAdapter[] = [
   vidlinkAdapter,
   vidsrcAdapter,
@@ -542,6 +650,9 @@ export const VIDEO_PROVIDERS: readonly VideoProviderAdapter[] = [
   vidukiAdapter,
   smashystreamAdapter,
   vidcoreAdapter,
+  cinesrcAdapter,
+  videasyAdapter,
+  vidfastAdapter,
 ];
 
 export function getEnabledProviders(): VideoProviderAdapter[] {

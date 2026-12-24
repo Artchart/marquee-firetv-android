@@ -13,7 +13,10 @@ export type ProviderId =
   | '2embed'
   | 'viduki'
   | 'vidcore'
-  | 'smashystream';
+  | 'smashystream'
+  | 'cinesrc'
+  | 'videasy'
+  | 'vidfast';
 
 export type ProviderAvailabilityStatus = 'enabled' | 'disabled';
 
