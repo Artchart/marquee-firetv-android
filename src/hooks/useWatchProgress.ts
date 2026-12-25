@@ -6,6 +6,8 @@ import {
   computeProgressPercentage,
   isMovieCompleted,
 } from '../utils/watchProgress';
+import { profileKey } from '../services/profiles';
+import { PROFILE_DATA_EVENT, noteProfileDataChanged } from '../services/profileSync';
 
 const STORAGE_KEY = 'marquee_watch_history_v1';
 const VIDLINK_ORIGIN = 'https://vidlink.pro';
@@ -38,7 +40,7 @@ function normalizeStoredItem(item: WatchProgressItem): WatchProgressItem {
 
 function readStoredHistory(): WatchProgressItem[] {
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
+    const raw = window.localStorage.getItem(profileKey(STORAGE_KEY));
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -60,10 +62,11 @@ function readStoredHistory(): WatchProgressItem[] {
 
 function writeStoredHistory(items: WatchProgressItem[]): void {
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
+    window.localStorage.setItem(profileKey(STORAGE_KEY), JSON.stringify(items));
   } catch {
     // Ignore storage quota errors cleanly
   }
+  noteProfileDataChanged();
 }
 
 interface RawVidLinkProgress {
@@ -168,6 +171,19 @@ export function useWatchProgress() {
   const pendingMediaDataRef = useRef<Map<string, { entry: RawVidLinkMediaEntry; providerId: ProviderId }>>(
     new Map()
   );
+
+  // Another TV changed this profile's history (profile sync): show it, and keep writing from it
+  useEffect(() => {
+    const onProfileData = (e: Event) => {
+      const collections = (e as CustomEvent<{ collections?: string[] }>).detail?.collections ?? [];
+      if (!collections.includes('watch')) return;
+      const next = readStoredHistory().sort((a, b) => b.lastUpdated - a.lastUpdated);
+      itemsRef.current = next;
+      setItems(next);
+    };
+    window.addEventListener(PROFILE_DATA_EVENT, onProfileData);
+    return () => window.removeEventListener(PROFILE_DATA_EVENT, onProfileData);
+  }, []);
 
   // Sync ref immediately and write synchronously to localStorage so backgrounding/unload never loses progress
   const persist = useCallback((updater: (prev: WatchProgressItem[]) => WatchProgressItem[]) => {

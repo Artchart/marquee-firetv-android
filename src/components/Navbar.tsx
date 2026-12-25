@@ -3,6 +3,7 @@ import { getProviderShieldStatus } from '../shield/protection';
 import { useMarqueeShield } from '../shield/storage';
 import type { AppRoute } from '../types/media';
 import { useRemoteControlMode } from '../utils/remoteControlMode';
+import { ProfileAvatar, useProfiles } from './ProfileGate';
 
 interface NavbarProps {
   route: AppRoute;
@@ -26,6 +27,7 @@ export function Navbar({ route, onNavigate, scrolled }: NavbarProps) {
   const shieldStatus = getProviderShieldStatus(shieldSettings, activeProviderId);
   const shieldActive = shieldStatus.globalActive;
   const hasLimitedServer = Boolean(shieldActive && activeProviderId && shieldStatus.hasCustomException);
+  const { active: activeProfile, openPicker } = useProfiles();
   return (
     <header
       className={`tv-navbar fixed top-0 left-0 right-0 z-40 transition-colors duration-200 ${
@@ -76,6 +78,20 @@ export function Navbar({ route, onNavigate, scrolled }: NavbarProps) {
 
         {/* Zone 3: Quick Remote Mode Toggle & Search Action */}
         <div className="flex items-center gap-2 shrink-0">
+          {activeProfile && (
+            <button
+              type="button"
+              data-tv-focus-key="nav-profile"
+              onClick={openPicker}
+              title={`Profile: ${activeProfile.name}. Switch profile`}
+              aria-label={`Profile: ${activeProfile.name}. Switch profile`}
+              className="tv-navbar-action group min-h-[40px] min-w-[40px] rounded-lg inline-flex items-center justify-center gap-2 px-1 lg:pr-3 shrink-0 cursor-pointer hover:bg-white/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#E50914]"
+            >
+              <ProfileAvatar profile={activeProfile} size={32} className="rounded-md" />
+              <span className="hidden lg:inline text-sm font-medium text-zinc-100 max-w-[110px] truncate">{activeProfile.name}</span>
+            </button>
+          )}
+
           <button
             type="button"
             data-tv-focus-key="nav-remote-mode"

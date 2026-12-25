@@ -16,6 +16,7 @@ import {
 } from '../shield/storage';
 import { useRemoteControlMode } from '../utils/remoteControlMode';
 import { AccessDevicesSection } from './AccessDevicesSection';
+import { ProfilesSection } from './ProfilesSection';
 import { clearYouTubeHistory, getWatchedYouTube, getYouTubeInterests } from '../utils/youtubeHistory';
 
 // Settings → YouTube: the searches and watched videos that pick the "YouTube" row
@@ -36,7 +37,7 @@ function YouTubeHistorySection() {
           <div>
             <h2 className="font-display text-lg sm:text-xl font-bold text-white">YouTube Search History</h2>
             <p className="mt-1 text-sm text-zinc-400 leading-relaxed">
-              The YouTube row picks videos from what you searched and watched on this TV (kept on this TV only).
+              The YouTube row picks videos from what this profile searched and watched (the same on every TV).
               {empty
                 ? ' Nothing saved yet.'
                 : ` Saved: ${counts.searches} search${counts.searches === 1 ? '' : 'es'}, ${counts.watched} watched video${counts.watched === 1 ? '' : 's'}.`}
@@ -207,6 +208,8 @@ export function SettingsPage({ onBack }: SettingsPageProps) {
           </div>
         </section>
       )}
+
+      <ProfilesSection />
 
       <YouTubeHistorySection />
 

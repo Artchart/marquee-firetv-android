@@ -1,5 +1,6 @@
 import 'dotenv/config';
 import express, { type Request, type Response } from 'express';
+import { createHash, randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -293,7 +294,7 @@ async function fetchRemoteAccessListOnce(token: string): Promise<string> {
       const devicesFile = gist.files?.[DEVICES_FILE];
       lastFetchedDevicesText = devicesFile ? devicesFile.content ?? '' : null;
       const files = Object.entries(gist.files || {})
-        .filter(([fileName]) => fileName !== DEVICES_FILE)
+        .filter(([fileName]) => fileName !== DEVICES_FILE && !fileName.startsWith(PROFILE_FILE_PREFIX))
         .map(([, f]) => f);
       if (files.length === 0) throw new Error('Gist has no files');
       return files.map((f) => f.content || '').join('\n');
@@ -1630,10 +1631,525 @@ async function findYouTubeEpisodes(query: string): Promise<YouTubeEpisodesResult
 
 const youTubeStatus = { lastOkAt: 0, lastErrorAt: 0, lastError: '', lastHttpStatus: -1, staleServedAt: 0 };
 
+// ---------------------------------------------------------------------------
+// Profiles and device sync.
+//
+// Each access code is a household with up to 3 profiles ("Rocky", "Mom", ...). Every profile
+// has its own Continue Watching, My List and YouTube history, kept the same on every TV that
+// uses the code. Everything for one code lives in one gist file, marquee-profiles-<hash>.json
+// (the hash hides nothing secret; it only keeps the file name short). Without a gist (local
+// development) it stays in memory.
+//
+// The data is stored item by item: { t: last change time, v: the item } or { t, d: 1 } for an
+// item that was removed. When two TVs change the same item, the newest change wins, so
+// several TVs, and several copies of this server, can all write without wiping each other.
+// ---------------------------------------------------------------------------
+
+const PROFILE_FILE_PREFIX = 'marquee-profiles-';
+const MAX_PROFILES = 3;
+const PROFILE_COLLECTIONS = ['watch', 'list', 'ytInterests', 'ytWatched', 'ytShows'] as const;
+type ProfileCollection = (typeof PROFILE_COLLECTIONS)[number];
+// Newest items kept per list (older ones drop off on every TV)
+const PROFILE_COLLECTION_CAP: Record<ProfileCollection, number> = {
+  watch: 300,
+  list: 300,
+  ytInterests: 30,
+  ytWatched: 60,
+  ytShows: 40,
+};
+const PROFILE_TOMBSTONE_KEEP_MS = 60 * 24 * 60 * 60 * 1000;
+const PROFILE_COLORS = ['#E50914', '#2563EB', '#16A34A', '#D97706', '#9333EA', '#DB2777'];
+const PROFILE_GIST_FRESH_MS = 15 * 1000; // re-read the gist at most this often
+const PROFILE_SAVE_DELAY_MS = 20 * 1000;
+const PROFILE_RETRY_DELAY_MS = 60 * 1000;
+
+interface SyncEntry {
+  t: number; // when the item last changed (the TV's clock)
+  v?: unknown;
+  d?: 1;
+  s?: number; // when this server copy learned it: TVs ask for "what's new since s"
+}
+type SyncItems = Record<string, SyncEntry>;
+interface ProfileInfo {
+  id: string;
+  name: string;
+  color: string;
+  createdAt: number;
+  t: number;
+  d?: 1;
+}
+interface HouseholdDoc {
+  profiles: Record<string, ProfileInfo>;
+  data: Record<string, Partial<Record<ProfileCollection, SyncItems>>>;
+}
+interface Household {
+  doc: HouseholdDoc;
+  dirty: boolean;
+  readAt: number;
+}
+
+const households = new Map<string, Household>();
+const profileStatus = { lastSavedAt: 0, lastSaveError: '', lastReadError: '' };
+let profileSaveTimer: ReturnType<typeof setTimeout> | null = null;
+let profileGistCache: { at: number; files: Record<string, string | null> } | null = null;
+let profileGistLoading: Promise<Record<string, string | null> | null> | null = null;
+
+function emptyHousehold(): HouseholdDoc {
+  return { profiles: {}, data: {} };
+}
+
+function householdFileName(householdKey: string): string {
+  return PROFILE_FILE_PREFIX + createHash('sha256').update(`marquee:${householdKey}`).digest('hex').slice(0, 16) + '.json';
+}
+
+function isProfileCollection(name: string): name is ProfileCollection {
+  return (PROFILE_COLLECTIONS as readonly string[]).includes(name);
+}
+
+function cleanEntry(raw: unknown): SyncEntry | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const e = raw as { t?: unknown; v?: unknown; d?: unknown };
+  const t = Number(e.t);
+  if (!Number.isFinite(t) || t < 0) return null;
+  const s = Number((raw as { s?: unknown }).s) || 0;
+  if (e.d === 1 || e.d === true) return { t, d: 1, s };
+  if (e.v === undefined || e.v === null || typeof e.v !== 'object') return null;
+  return { t, v: e.v, s };
+}
+
+function parseHousehold(text: string | null | undefined): HouseholdDoc {
+  const doc = emptyHousehold();
+  if (!text) return doc;
+  try {
+    const raw = JSON.parse(text) as Partial<HouseholdDoc>;
+    for (const [id, p] of Object.entries(raw.profiles || {})) {
+      if (!p || typeof p !== 'object' || typeof p.t !== 'number') continue;
+      doc.profiles[id] = {
+        id,
+        name: String(p.name || 'Profile').slice(0, 20),
+        color: String(p.color || PROFILE_COLORS[0]),
+        createdAt: Number(p.createdAt) || p.t,
+        t: p.t,
+        ...(p.d ? { d: 1 as const } : {}),
+      };
+    }
+    for (const [pid, cols] of Object.entries(raw.data || {})) {
+      if (!cols || typeof cols !== 'object') continue;
+      const out: Partial<Record<ProfileCollection, SyncItems>> = {};
+      for (const [col, items] of Object.entries(cols)) {
+        if (!isProfileCollection(col) || !items || typeof items !== 'object') continue;
+        const clean: SyncItems = {};
+        for (const [id, entry] of Object.entries(items as Record<string, unknown>)) {
+          const e = cleanEntry(entry);
+          if (e) clean[id] = e;
+        }
+        out[col] = clean;
+      }
+      doc.data[pid] = out;
+    }
+  } catch {
+    // A broken file counts as empty; the next save writes a good one
+  }
+  return doc;
+}
+
+function newerEntry(a: SyncEntry | undefined, b: SyncEntry | undefined): SyncEntry | undefined {
+  if (!a) return b;
+  if (!b) return a;
+  if (a.t !== b.t) return a.t > b.t ? a : b;
+  return a.d ? a : b; // same moment: a removal wins
+}
+
+/** a: what this copy has; b: what came in (a TV, or the gist). Items b adds or changes are
+    stamped with now, so TVs asking this copy for news get them. */
+function mergeSyncItems(a: SyncItems = {}, b: SyncItems = {}, now = Date.now()): SyncItems {
+  const out: SyncItems = {};
+  for (const id of new Set([...Object.keys(a), ...Object.keys(b)])) {
+    const mine = a[id];
+    const e = newerEntry(mine, b[id]);
+    if (!e) continue;
+    out[id] = e === mine || (mine && mine.t === e.t && !!mine.d === !!e.d) ? mine! : { ...e, s: now };
+  }
+  return out;
+}
+
+/** Old removals forgotten, each list cut to its newest items, removed profiles' data dropped */
+function tidyHousehold(doc: HouseholdDoc): HouseholdDoc {
+  const now = Date.now();
+  for (const [id, p] of Object.entries(doc.profiles)) {
+    if (p.d) {
+      delete doc.data[id];
+      if (now - p.t > PROFILE_TOMBSTONE_KEEP_MS) delete doc.profiles[id];
+    }
+  }
+  for (const [pid, cols] of Object.entries(doc.data)) {
+    if (!doc.profiles[pid]) {
+      delete doc.data[pid];
+      continue;
+    }
+    for (const col of PROFILE_COLLECTIONS) {
+      const items = cols[col];
+      if (!items) continue;
+      const live = Object.entries(items)
+        .filter(([, e]) => !e.d)
+        .sort((x, y) => y[1].t - x[1].t);
+      const keep = new Set(live.slice(0, PROFILE_COLLECTION_CAP[col]).map(([id]) => id));
+      const out: SyncItems = {};
+      for (const [id, e] of Object.entries(items)) {
+        // a removal's age counts from when the server learned it (a TV clock can be wrong)
+        if (e.d ? now - (e.s || e.t) < PROFILE_TOMBSTONE_KEEP_MS : keep.has(id)) out[id] = e;
+      }
+      cols[col] = out;
+    }
+  }
+  return doc;
+}
+
+function mergeHouseholds(a: HouseholdDoc, b: HouseholdDoc): HouseholdDoc {
+  const out = emptyHousehold();
+  for (const id of new Set([...Object.keys(a.profiles), ...Object.keys(b.profiles)])) {
+    const x = a.profiles[id];
+    const y = b.profiles[id];
+    out.profiles[id] = !x ? y : !y ? x : x.t !== y.t ? (x.t > y.t ? x : y) : x.d ? x : y;
+  }
+  for (const pid of new Set([...Object.keys(a.data), ...Object.keys(b.data)])) {
+    const cols: Partial<Record<ProfileCollection, SyncItems>> = {};
+    for (const col of PROFILE_COLLECTIONS) {
+      const merged = mergeSyncItems(a.data[pid]?.[col], b.data[pid]?.[col]);
+      if (Object.keys(merged).length) cols[col] = merged;
+    }
+    out.data[pid] = cols;
+  }
+  return tidyHousehold(out);
+}
+
+/** The gist's profile files, read at most every 15 seconds (shared by all households) */
+async function readProfileGistFiles(force = false): Promise<Record<string, string | null> | null> {
+  const gistId = getAccessGistId();
+  if (!gistId) return null;
+  if (!force && profileGistCache && Date.now() - profileGistCache.at < PROFILE_GIST_FRESH_MS) {
+    return profileGistCache.files;
+  }
+  if (profileGistLoading) return profileGistLoading;
+  profileGistLoading = (async () => {
+    try {
+      const token = envValue('ACCESS_LIST_TOKEN');
+      const headers: Record<string, string> = {
+        'User-Agent': 'marquee-access-check',
+        'X-GitHub-Api-Version': '2022-11-28',
+        Accept: 'application/vnd.github+json',
+      };
+      if (token) headers.Authorization = `Bearer ${token}`;
+      const res = await fetch(`https://api.github.com/gists/${encodeURIComponent(gistId)}`, {
+        headers,
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!res.ok) throw new Error(`GitHub gist returned HTTP ${res.status}`);
+      const gist = (await res.json()) as {
+        files?: Record<string, { content?: string; truncated?: boolean; raw_url?: string }>;
+      };
+      const files: Record<string, string | null> = {};
+      for (const [name, f] of Object.entries(gist.files || {})) {
+        if (!name.startsWith(PROFILE_FILE_PREFIX)) continue;
+        let content = f.content ?? null;
+        // Big files come cut short in the gist answer; the full text is at raw_url
+        if (f.truncated && f.raw_url) {
+          const raw = await fetch(f.raw_url, { headers, signal: AbortSignal.timeout(8000) });
+          content = raw.ok ? await raw.text() : null;
+        }
+        files[name] = content;
+      }
+      profileGistCache = { at: Date.now(), files };
+      profileStatus.lastReadError = '';
+      return files;
+    } catch (err) {
+      profileStatus.lastReadError = err instanceof Error ? err.message : String(err);
+      return profileGistCache?.files ?? null;
+    } finally {
+      profileGistLoading = null;
+    }
+  })();
+  return profileGistLoading;
+}
+
+/** This code's household, with what other server copies saved to the gist merged in */
+async function loadHousehold(householdKey: string): Promise<Household> {
+  let h = households.get(householdKey);
+  if (!h) {
+    h = { doc: emptyHousehold(), dirty: false, readAt: 0 };
+    households.set(householdKey, h);
+  }
+  if (getAccessGistId() && Date.now() - h.readAt > PROFILE_GIST_FRESH_MS) {
+    const files = await readProfileGistFiles();
+    if (files) {
+      h.doc = mergeHouseholds(h.doc, parseHousehold(files[householdFileName(householdKey)]));
+      h.readAt = Date.now();
+    }
+  }
+  return h;
+}
+
+function scheduleProfileSave(delay = PROFILE_SAVE_DELAY_MS): void {
+  if (!getAccessGistId() || profileSaveTimer) return;
+  profileSaveTimer = setTimeout(() => {
+    profileSaveTimer = null;
+    void saveProfilesToGist();
+  }, delay);
+}
+
+async function saveProfilesToGist(): Promise<void> {
+  const gistId = getAccessGistId();
+  const token = envValue('ACCESS_LIST_TOKEN');
+  const dirty = Array.from(households.entries()).filter(([, h]) => h.dirty);
+  if (!gistId || dirty.length === 0) return;
+  if (!token) {
+    profileStatus.lastSaveError = 'ACCESS_LIST_TOKEN is not set, so profiles cannot be saved';
+    return;
+  }
+  // Clear the flags first: changes that arrive while saving mark them again
+  for (const [, h] of dirty) h.dirty = false;
+  try {
+    const latest = await readProfileGistFiles(true);
+    const files: Record<string, { content: string }> = {};
+    for (const [key, h] of dirty) {
+      const name = householdFileName(key);
+      if (latest) h.doc = mergeHouseholds(h.doc, parseHousehold(latest[name]));
+      files[name] = { content: JSON.stringify(h.doc) };
+    }
+    const res = await fetch(`https://api.github.com/gists/${encodeURIComponent(gistId)}`, {
+      method: 'PATCH',
+      headers: {
+        'User-Agent': 'marquee-access-check',
+        'X-GitHub-Api-Version': '2022-11-28',
+        Accept: 'application/vnd.github+json',
+        Authorization: `Bearer ${token}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({ files }),
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!res.ok) throw new Error(`GitHub refused to save profiles (HTTP ${res.status})`);
+    profileStatus.lastSavedAt = Date.now();
+    profileStatus.lastSaveError = '';
+    if (profileGistCache) {
+      for (const [name, f] of Object.entries(files)) profileGistCache.files[name] = f.content;
+    }
+  } catch (err) {
+    for (const [, h] of dirty) h.dirty = true;
+    profileStatus.lastSaveError = err instanceof Error ? err.message : String(err);
+    console.warn('Saving profiles failed:', profileStatus.lastSaveError);
+    scheduleProfileSave(PROFILE_RETRY_DELAY_MS);
+  }
+}
+
+function markHouseholdChanged(h: Household): void {
+  h.doc = tidyHousehold(h.doc);
+  h.dirty = true;
+  scheduleProfileSave();
+}
+
+function liveProfiles(doc: HouseholdDoc): Array<{ id: string; name: string; color: string; createdAt: number }> {
+  return Object.values(doc.profiles)
+    .filter((p) => !p.d)
+    .sort((a, b) => a.createdAt - b.createdAt)
+    .map(({ id, name, color, createdAt }) => ({ id, name, color, createdAt }));
+}
+
+function cleanProfileName(raw: unknown): string {
+  return typeof raw === 'string' ? raw.replace(/[\u0000-\u001f<>]/g, '').trim().replace(/\s+/g, ' ').slice(0, 20) : '';
+}
+
+/** A first profile's name: the name the code has in the access list ("Rocky"), else "Me" */
+function defaultProfileName(accessName: string): string {
+  const name = cleanProfileName(accessName);
+  if (!name || ['owner', 'friend', 'open'].includes(name.toLowerCase())) return 'Me';
+  return name.charAt(0).toUpperCase() + name.slice(1);
+}
+
+function newProfileId(): string {
+  return randomBytes(6).toString('hex');
+}
+
+const MAX_SYNC_ITEM_BYTES = 40 * 1024;
+
+function registerProfileRoutes(app: express.Express): void {
+  // Bigger bodies than the rest of the API: a TV's first sync sends its whole history
+  const json = express.json({ limit: '1mb' });
+
+  const householdFor = async (req: Request, res: Response): Promise<{ key: string; accessName: string } | null> => {
+    const result = await checkAccess(req, req.headers[ACCESS_HEADER]);
+    if (!result.ok) {
+      res.status(result.status).json({ code: result.code, error: result.error });
+      return null;
+    }
+    const code = normalizeAccessCode(req.headers[ACCESS_HEADER]);
+    return { key: isAccessControlEnabled() && code ? code : 'open', accessName: result.name };
+  };
+
+  // Gist not readable yet: answer nothing rather than guess (a guess could undo what is saved there)
+  const readyHousehold = async (key: string, res: Response): Promise<Household | null> => {
+    const h = await loadHousehold(key);
+    if (getAccessGistId() && h.readAt === 0) {
+      res.status(503).json({ code: 'PROFILES_UNAVAILABLE', error: 'Profiles could not be loaded right now.' });
+      return null;
+    }
+    return h;
+  };
+
+  const sendProfiles = (res: Response, h: Household, extra: Record<string, unknown> = {}) => {
+    res.json({ profiles: liveProfiles(h.doc), max: MAX_PROFILES, now: Date.now(), ...extra });
+  };
+
+  // The profiles of this code. ensure=1: make the first one if there are none yet.
+  app.get('/api/profiles', async (req: Request, res: Response) => {
+    const who = await householdFor(req, res);
+    if (!who) return;
+    const h = await readyHousehold(who.key, res);
+    if (!h) return;
+    if (req.query.ensure === '1' && liveProfiles(h.doc).length === 0) {
+      const now = Date.now();
+      // The same id on every server copy: two TVs opening at once still make just one profile
+      const id = createHash('sha256').update(`first-profile:${who.key}`).digest('hex').slice(0, 12);
+      const old = h.doc.profiles[id];
+      h.doc.profiles[id] = { id, name: defaultProfileName(who.accessName), color: PROFILE_COLORS[0], createdAt: now, t: Math.max(now, (old?.t ?? 0) + 1) };
+      markHouseholdChanged(h);
+    }
+    sendProfiles(res, h);
+  });
+
+  app.post('/api/profiles/create', json, async (req: Request, res: Response) => {
+    const who = await householdFor(req, res);
+    if (!who) return;
+    const name = cleanProfileName((req.body || {}).name);
+    if (!name) {
+      res.status(400).json({ code: 'NAME_REQUIRED', error: 'Type a name for the profile.' });
+      return;
+    }
+    const h = await readyHousehold(who.key, res);
+    if (!h) return;
+    const live = liveProfiles(h.doc);
+    if (live.length >= MAX_PROFILES) {
+      res.status(409).json({ code: 'PROFILE_LIMIT', error: `A code can have ${MAX_PROFILES} profiles.` });
+      return;
+    }
+    if (live.some((p) => p.name.toLowerCase() === name.toLowerCase())) {
+      res.status(409).json({ code: 'NAME_TAKEN', error: 'There is already a profile with that name.' });
+      return;
+    }
+    const used = new Set(live.map((p) => p.color));
+    const now = Date.now();
+    const id = newProfileId();
+    h.doc.profiles[id] = {
+      id,
+      name,
+      color: PROFILE_COLORS.find((c) => !used.has(c)) ?? PROFILE_COLORS[live.length % PROFILE_COLORS.length],
+      createdAt: now,
+      t: now,
+    };
+    markHouseholdChanged(h);
+    sendProfiles(res, h, { created: id });
+  });
+
+  app.post('/api/profiles/rename', json, async (req: Request, res: Response) => {
+    const who = await householdFor(req, res);
+    if (!who) return;
+    const body = (req.body || {}) as { id?: unknown; name?: unknown };
+    const name = cleanProfileName(body.name);
+    const h = await readyHousehold(who.key, res);
+    if (!h) return;
+    const p = typeof body.id === 'string' ? h.doc.profiles[body.id] : undefined;
+    if (!p || p.d) {
+      res.status(404).json({ code: 'PROFILE_GONE', error: 'That profile was removed.' });
+      return;
+    }
+    if (!name) {
+      res.status(400).json({ code: 'NAME_REQUIRED', error: 'Type a name for the profile.' });
+      return;
+    }
+    if (liveProfiles(h.doc).some((o) => o.id !== p.id && o.name.toLowerCase() === name.toLowerCase())) {
+      res.status(409).json({ code: 'NAME_TAKEN', error: 'There is already a profile with that name.' });
+      return;
+    }
+    h.doc.profiles[p.id] = { ...p, name, t: Math.max(Date.now(), p.t + 1) };
+    markHouseholdChanged(h);
+    sendProfiles(res, h);
+  });
+
+  app.post('/api/profiles/delete', json, async (req: Request, res: Response) => {
+    const who = await householdFor(req, res);
+    if (!who) return;
+    const id = (req.body || {}).id;
+    const h = await readyHousehold(who.key, res);
+    if (!h) return;
+    const p = typeof id === 'string' ? h.doc.profiles[id] : undefined;
+    if (!p || p.d) {
+      res.status(404).json({ code: 'PROFILE_GONE', error: 'That profile was removed.' });
+      return;
+    }
+    if (liveProfiles(h.doc).length <= 1) {
+      res.status(409).json({ code: 'LAST_PROFILE', error: 'The last profile cannot be removed.' });
+      return;
+    }
+    h.doc.profiles[p.id] = { ...p, t: Math.max(Date.now(), p.t + 1), d: 1 };
+    markHouseholdChanged(h);
+    sendProfiles(res, h);
+  });
+
+  // A TV sends what changed on it and gets back what changed elsewhere since it last asked
+  app.post('/api/profiles/sync', json, async (req: Request, res: Response) => {
+    const who = await householdFor(req, res);
+    if (!who) return;
+    const body = (req.body || {}) as { profile?: unknown; since?: unknown; changes?: unknown };
+    const h = await readyHousehold(who.key, res);
+    if (!h) return;
+    const pid = typeof body.profile === 'string' ? body.profile : '';
+    const p = h.doc.profiles[pid];
+    if (!p || p.d) {
+      res.status(404).json({ code: 'PROFILE_GONE', error: 'That profile was removed.', profiles: liveProfiles(h.doc) });
+      return;
+    }
+    const now = Date.now();
+    const cols = (h.doc.data[pid] ||= {});
+    let changed = false;
+    if (body.changes && typeof body.changes === 'object') {
+      for (const [col, items] of Object.entries(body.changes as Record<string, unknown>)) {
+        if (!isProfileCollection(col) || !items || typeof items !== 'object') continue;
+        const incoming: SyncItems = {};
+        for (const [id, raw] of Object.entries(items as Record<string, unknown>)) {
+          if (id.length > 200) continue;
+          const e = cleanEntry(raw);
+          if (!e || (e.v !== undefined && JSON.stringify(e.v).length > MAX_SYNC_ITEM_BYTES)) continue;
+          incoming[id] = e;
+        }
+        if (!Object.keys(incoming).length) continue;
+        const before = cols[col] || {};
+        const merged = mergeSyncItems(before, incoming, now);
+        if (Object.keys(merged).some((id) => merged[id] !== before[id])) changed = true;
+        cols[col] = merged;
+      }
+    }
+    if (changed) markHouseholdChanged(h);
+    const since = Number(body.since) || 0;
+    const news: Partial<Record<ProfileCollection, SyncItems>> = {};
+    for (const col of PROFILE_COLLECTIONS) {
+      const items = h.doc.data[pid]?.[col];
+      if (!items) continue;
+      const out: SyncItems = {};
+      for (const [id, e] of Object.entries(items)) {
+        if ((e.s || 0) > since) out[id] = e.d ? { t: e.t, d: 1 } : { t: e.t, v: e.v };
+      }
+      if (Object.keys(out).length) news[col] = out;
+    }
+    sendProfiles(res, h, { data: news });
+  });
+}
+
 async function startServer(): Promise<void> {
   const app = express();
   app.disable('x-powered-by');
-  app.use(express.json({ limit: '64kb' }));
+  const smallJson = express.json({ limit: '64kb' });
+  // Profile sync has its own, bigger limit (see registerProfileRoutes)
+  app.use((req, res, next) => (req.path.startsWith('/api/profiles') ? next() : smallJson(req, res, next)));
 
   app.get('/api/health', async (_req: Request, res: Response) => {
     await ensureAccessListFresh().catch(() => undefined);
@@ -1662,6 +2178,13 @@ async function startServer(): Promise<void> {
             : null,
           saveError: deviceStatus.lastSaveError || null,
         },
+      },
+      profiles: {
+        households: households.size,
+        lastSavedSecondsAgo: profileStatus.lastSavedAt ? Math.round((Date.now() - profileStatus.lastSavedAt) / 1000) : null,
+        saveError: profileStatus.lastSaveError || null,
+        readError: profileStatus.lastReadError || null,
+        waitingToSave: Array.from(households.values()).some((h) => h.dirty),
       },
       youtube: {
         lastOkSecondsAgo: youTubeStatus.lastOkAt ? Math.round((Date.now() - youTubeStatus.lastOkAt) / 1000) : null,
@@ -1739,6 +2262,8 @@ async function startServer(): Promise<void> {
     scheduleDeviceSave();
     res.json({ ok: true });
   });
+
+  registerProfileRoutes(app);
 
   const requireAccess = async (req: Request, res: Response, next: () => void) => {
     try {
