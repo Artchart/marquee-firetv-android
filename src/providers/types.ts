@@ -16,7 +16,11 @@ export type ProviderId =
   | 'smashystream'
   | 'cinesrc'
   | 'videasy'
-  | 'vidfast';
+  | 'vidfast'
+  | 'vidnest'
+  | 'mapple'
+  | 'vidzee'
+  | 'vidsrc-sh';
 
 export type ProviderAvailabilityStatus = 'enabled' | 'disabled';
 
