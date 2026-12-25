@@ -50,6 +50,9 @@ export function useProfiles(): ProfileContextValue {
 
 type Phase = 'loading' | 'picking' | 'ready';
 
+/** Back in the app after this long away: ask "Who's watching?" again */
+const ASK_AGAIN_AFTER_MS = 2 * 60 * 1000;
+
 /**
  * After the access code: picks the profile (asks "Who's watching?" when the code has more
  * than one), keeps it in sync, and shows the app for it. Switching profile shows the app
@@ -122,6 +125,31 @@ export function ProfileGate({ children }: { children: ReactNode }) {
     };
     window.addEventListener(PROFILES_EVENT, onProfiles);
     return () => window.removeEventListener(PROFILES_EVENT, onProfiles);
+  }, []);
+
+  // On a Fire TV, Home doesn't close the app: opening it again shows the same page. After being
+  // away a while, treat coming back as opening the app and ask who's watching.
+  const profileCountRef = useRef(0);
+  profileCountRef.current = profiles.length;
+  const phaseRef = useRef<Phase>(phase);
+  phaseRef.current = phase;
+  useEffect(() => {
+    let hiddenAt = document.visibilityState === 'hidden' ? Date.now() : 0;
+    const onVisibility = () => {
+      if (document.visibilityState === 'hidden') {
+        hiddenAt = Date.now();
+        return;
+      }
+      const away = hiddenAt ? Date.now() - hiddenAt : 0;
+      hiddenAt = 0;
+      if (away < ASK_AGAIN_AFTER_MS || phaseRef.current !== 'ready' || profileCountRef.current < 2) return;
+      void stopSyncRef.current?.();
+      stopSyncRef.current = null;
+      setCancellable(false);
+      setPhase('picking');
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
   }, []);
 
   const openPicker = useCallback(() => {
