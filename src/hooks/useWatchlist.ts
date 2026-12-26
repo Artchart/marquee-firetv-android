@@ -1,11 +1,13 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import type { MediaType, WatchlistItem } from '../types/media';
+import { profileKey } from '../services/profiles';
+import { PROFILE_DATA_EVENT, noteProfileDataChanged } from '../services/profileSync';
 
 const STORAGE_KEY = 'marquee_watchlist_v1';
 
 function readWatchlist(): WatchlistItem[] {
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
+    const raw = window.localStorage.getItem(profileKey(STORAGE_KEY));
     if (!raw) return [];
     const parsed = JSON.parse(raw);
     if (!Array.isArray(parsed)) return [];
@@ -23,14 +25,25 @@ function readWatchlist(): WatchlistItem[] {
 
 function writeWatchlist(items: WatchlistItem[]): void {
   try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
+    window.localStorage.setItem(profileKey(STORAGE_KEY), JSON.stringify(items));
   } catch {
     // Ignore storage quota errors
   }
+  noteProfileDataChanged();
 }
 
 export function useWatchlist() {
   const [watchlist, setWatchlist] = useState<WatchlistItem[]>(() => readWatchlist());
+
+  // Another TV changed this profile's list (profile sync)
+  useEffect(() => {
+    const onProfileData = (e: Event) => {
+      const collections = (e as CustomEvent<{ collections?: string[] }>).detail?.collections ?? [];
+      if (collections.includes('list')) setWatchlist(readWatchlist());
+    };
+    window.addEventListener(PROFILE_DATA_EVENT, onProfileData);
+    return () => window.removeEventListener(PROFILE_DATA_EVENT, onProfileData);
+  }, []);
 
   const isInWatchlist = useCallback(
     (tmdbId: number, type: MediaType): boolean => {

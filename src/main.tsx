@@ -1,6 +1,7 @@
 import {createRoot} from 'react-dom/client';
 import App from './App.tsx';
 import {AccessGate} from './components/AccessGate.tsx';
+import {ProfileGate} from './components/ProfileGate.tsx';
 import './index.css';
 import {installMarqueeShield} from './shield/protection.ts';
 import {syncTvDeviceAttribute} from './utils/tvEnvironment.ts';
@@ -13,6 +14,8 @@ if (typeof window !== 'undefined') {
 
 createRoot(document.getElementById('root')!).render(
   <AccessGate>
-    <App />
+    <ProfileGate>
+      <App />
+    </ProfileGate>
   </AccessGate>
 );

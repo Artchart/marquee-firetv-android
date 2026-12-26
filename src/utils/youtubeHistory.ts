@@ -1,8 +1,11 @@
 import { useEffect, useState } from 'react';
 import type { YouTubeVideo } from '../services/youtube';
+import { profileKey } from '../services/profiles';
+import { PROFILE_DATA_EVENT, noteProfileDataChanged } from '../services/profileSync';
 
-// What this TV searched for and which YouTube videos it opened. Kept on this device only
-// (localStorage); it feeds the "YouTube" rows. Settings → Clear search history wipes both.
+// What this profile searched for and which YouTube videos it opened; it feeds the "YouTube"
+// rows. Kept per profile and the same on every TV of the code (profileSync.ts).
+// Settings → Clear search history wipes both.
 
 const INTERESTS_KEY = 'marquee-youtube-interests';
 const WATCHED_KEY = 'marquee-youtube-watched';
@@ -12,13 +15,21 @@ const SHOW_PROGRESS_KEY = 'marquee-youtube-show-progress';
 const MAX_SHOWS = 30;
 export const YOUTUBE_HISTORY_EVENT = 'marquee:youtube-history';
 
+if (typeof window !== 'undefined') {
+  // History another TV added (profile sync) refreshes the YouTube rows like a change here
+  window.addEventListener(PROFILE_DATA_EVENT, (e) => {
+    const collections = (e as CustomEvent<{ collections?: string[] }>).detail?.collections ?? [];
+    if (collections.some((c) => c.startsWith('yt'))) window.dispatchEvent(new CustomEvent(YOUTUBE_HISTORY_EVENT));
+  });
+}
+
 export interface WatchedYouTubeVideo extends YouTubeVideo {
   watchedAt: number;
 }
 
 function read<T>(key: string): T[] {
   try {
-    const raw = localStorage.getItem(key);
+    const raw = localStorage.getItem(profileKey(key));
     const parsed = raw ? JSON.parse(raw) : [];
     return Array.isArray(parsed) ? parsed : [];
   } catch {
@@ -28,11 +39,12 @@ function read<T>(key: string): T[] {
 
 function write(key: string, value: unknown[]): void {
   try {
-    localStorage.setItem(key, JSON.stringify(value));
+    localStorage.setItem(profileKey(key), JSON.stringify(value));
   } catch {
     // Storage full or unavailable: history is a convenience, never an error
   }
   window.dispatchEvent(new CustomEvent(YOUTUBE_HISTORY_EVENT));
+  noteProfileDataChanged();
 }
 
 function normalize(text: string): string {
@@ -43,6 +55,7 @@ function normalize(text: string): string {
 export interface YouTubeInterest {
   text: string;
   kind: 'search' | 'video';
+  at?: number; // when it was added (profile sync keeps the newest)
 }
 
 /** Newest first */
@@ -52,7 +65,7 @@ export function getYouTubeInterests(): YouTubeInterest[] {
       typeof i === 'string'
         ? { text: i, kind: 'search' }
         : i && typeof i.text === 'string'
-          ? { text: i.text, kind: i.kind === 'video' ? 'video' : 'search' }
+          ? { text: i.text, kind: i.kind === 'video' ? 'video' : 'search', at: typeof i.at === 'number' ? i.at : undefined }
           : null
     )
     .filter((i): i is YouTubeInterest => Boolean(i && i.text.trim()));
@@ -66,7 +79,7 @@ export function addYouTubeInterest(text: string, kind: YouTubeInterest['kind'] =
   if (all[0]?.text.toLowerCase() === lower) return; // already the newest: nothing changes
   // A search beats a watched video with the same words
   const same = all.find((i) => i.text.toLowerCase() === lower);
-  const entry: YouTubeInterest = { text: value, kind: same?.kind === 'search' ? 'search' : kind };
+  const entry: YouTubeInterest = { text: value, kind: same?.kind === 'search' ? 'search' : kind, at: Date.now() };
   write(
     INTERESTS_KEY,
     [entry, ...all.filter((i) => i.text.toLowerCase() !== lower)].slice(0, MAX_INTERESTS)
@@ -123,13 +136,14 @@ export function recordYouTubeShowProgress(progress: Omit<YouTubeShowProgress, 'a
 
 export function clearYouTubeHistory(): void {
   try {
-    localStorage.removeItem(INTERESTS_KEY);
-    localStorage.removeItem(WATCHED_KEY);
-    localStorage.removeItem(SHOW_PROGRESS_KEY);
+    localStorage.removeItem(profileKey(INTERESTS_KEY));
+    localStorage.removeItem(profileKey(WATCHED_KEY));
+    localStorage.removeItem(profileKey(SHOW_PROGRESS_KEY));
   } catch {
     // ignore
   }
   window.dispatchEvent(new CustomEvent(YOUTUBE_HISTORY_EVENT));
+  noteProfileDataChanged();
 }
 
 /** Re-renders when the history changes (this tab or another) */
@@ -138,7 +152,7 @@ export function useYouTubeHistoryVersion(): number {
   useEffect(() => {
     const bump = () => setVersion((v) => v + 1);
     const onStorage = (e: StorageEvent) => {
-      if (e.key === INTERESTS_KEY || e.key === WATCHED_KEY || e.key === SHOW_PROGRESS_KEY) bump();
+      if (e.key === profileKey(INTERESTS_KEY) || e.key === profileKey(WATCHED_KEY) || e.key === profileKey(SHOW_PROGRESS_KEY)) bump();
     };
     window.addEventListener(YOUTUBE_HISTORY_EVENT, bump);
     window.addEventListener('storage', onStorage);
