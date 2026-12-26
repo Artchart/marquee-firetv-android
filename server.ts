@@ -1970,6 +1970,73 @@ function newProfileId(): string {
   return randomBytes(6).toString('hex');
 }
 
+// ---------------------------------------------------------------------------
+// Owner's viewing activity: each profile's movies, episodes and YouTube videos, newest first,
+// built from the synced lists above ("watch" is updated every few seconds while playing and
+// synced every 30 seconds, so a very recent one is what's on now).
+// ---------------------------------------------------------------------------
+
+const ACTIVITY_NOW_MS = 3 * 60 * 1000;
+const ACTIVITY_ITEMS = 15;
+
+interface ActivityItem {
+  kind: 'movie' | 'tv' | 'youtube';
+  id: string; // TMDB id, or the YouTube video id (its picture)
+  title: string;
+  detail: string; // "S2 E5", "Sitting De Baway · Episode 8", "ARY Digital"
+  poster: string | null; // TMDB poster path
+  progress: number | null; // 0-100
+  finished: boolean;
+  at: number;
+}
+
+function profileActivity(data: Partial<Record<ProfileCollection, SyncItems>>): ActivityItem[] {
+  const items: ActivityItem[] = [];
+  const str = (v: unknown) => (typeof v === 'string' ? v : '');
+  const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? v : 0);
+  for (const e of Object.values(data.watch || {})) {
+    if (e.d || !e.v) continue;
+    const v = e.v as Record<string, unknown>;
+    const type = v.type === 'tv' ? 'tv' : 'movie';
+    const season = n(v.lastWatchedSeason);
+    const episode = n(v.lastWatchedEpisode);
+    items.push({
+      kind: type,
+      id: String(n(v.tmdbId) || ''),
+      title: str(v.title) || 'Untitled',
+      detail: type === 'tv' && season && episode ? `S${season} E${episode}` : str(v.releaseYear),
+      poster: str(v.posterPath) || null,
+      progress: Math.max(0, Math.min(100, Math.round(n(v.progressPercentage)))),
+      finished: v.completed === true,
+      at: n(v.lastWatchedAt) || e.t,
+    });
+  }
+  // YouTube: an episode opened from Full Episodes shows the show and the episode
+  const shows = new Map<string, string>();
+  for (const e of Object.values(data.ytShows || {})) {
+    if (e.d || !e.v) continue;
+    const v = e.v as Record<string, unknown>;
+    if (str(v.videoId)) shows.set(str(v.videoId), `${str(v.showName)} · ${str(v.label)}`);
+  }
+  for (const e of Object.values(data.ytWatched || {})) {
+    if (e.d || !e.v) continue;
+    const v = e.v as Record<string, unknown>;
+    const id = str(v.id);
+    if (!/^[\w-]{11}$/.test(id)) continue;
+    items.push({
+      kind: 'youtube',
+      id,
+      title: str(v.title) || 'YouTube video',
+      detail: shows.get(id) || str(v.channel),
+      poster: null,
+      progress: null,
+      finished: false,
+      at: n(v.watchedAt) || e.t,
+    });
+  }
+  return items.sort((a, b) => b.at - a.at).slice(0, ACTIVITY_ITEMS);
+}
+
 const MAX_SYNC_ITEM_BYTES = 40 * 1024;
 
 function registerProfileRoutes(app: express.Express): void {
@@ -2245,6 +2312,34 @@ async function startServer(): Promise<void> {
       limitsActive: deviceLimitsActive(),
       saveError: deviceStatus.lastSaveError || null,
     });
+  });
+
+  // Owner only: what each code's profiles watch (from the synced profile lists)
+  app.get('/api/access/activity', async (req: Request, res: Response) => {
+    if (!(await requireOwner(req, res))) return;
+    await ensureAccessListFresh().catch(() => undefined);
+    const entries = new Map<string, AccessEntry>();
+    const fixed = envValue('ACCESS_CODES');
+    if (fixed) parseAccessList(fixed, entries);
+    for (const [code, entry] of accessList.codes) entries.set(code, entry);
+    const owner = normalizeAccessCode(envValue('OWNER_ACCESS_CODE'));
+    const people: Array<{ name: string; code: string; owner: boolean }> = [];
+    if (owner) people.push({ name: 'You', code: owner, owner: true });
+    for (const [code, entry] of entries) if (code !== owner) people.push({ name: entry.name, code, owner: false });
+
+    const out = [];
+    for (const person of people) {
+      const h = await loadHousehold(person.code);
+      const profiles = liveProfiles(h.doc).map((p) => {
+        const data = h.doc.data[p.id] || {};
+        return { ...p, items: profileActivity(data) };
+      });
+      const lastAt = Math.max(0, ...profiles.flatMap((p) => p.items.map((i) => i.at)));
+      out.push({ ...person, lastAt, profiles });
+    }
+    out.sort((a, b) => Number(b.owner) - Number(a.owner) || b.lastAt - a.lastAt);
+    res.setHeader('Cache-Control', 'no-store');
+    res.json({ people: out, now: Date.now(), nowWindowMs: ACTIVITY_NOW_MS });
   });
 
   app.post('/api/access/devices/remove', async (req: Request, res: Response) => {
