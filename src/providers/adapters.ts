@@ -780,6 +780,42 @@ const vidsrcShAdapter: VideoProviderAdapter = {
   },
 };
 
+const vidoraAdapter: VideoProviderAdapter = {
+  id: 'vidora',
+  name: 'Vidora',
+  enabled: true,
+  status: 'enabled',
+  statusLabel: 'Active',
+  supportedTypes: ['movie', 'tv'],
+  allowedOrigin: 'https://vidora.ac',
+  supportsProgressTracking: false,
+  audioCapabilities: {
+    hasNativeAudioMenu: true,
+    exposesAudioTracksApi: false,
+    exposesSeparateSourcesApi: false,
+    supportsResumeOnSwitch: false,
+  },
+  embedConfig: DEFAULT_EMBED_CONFIG,
+  resolveMovieUrl: (tmdbId) => {
+    if (!isValidPositiveInt(tmdbId)) {
+      return { ok: false, error: 'Invalid TMDB movie ID.' };
+    }
+    return validateApprovedUrl(
+      `https://vidora.ac/movie/${tmdbId}`,
+      'https://vidora.ac'
+    );
+  },
+  resolveTvUrl: (tmdbId, season, episode) => {
+    if (!isValidPositiveInt(tmdbId) || !isValidPositiveInt(season) || !isValidPositiveInt(episode)) {
+      return { ok: false, error: 'Vidora requires valid positive season and episode numbers.' };
+    }
+    return validateApprovedUrl(
+      `https://vidora.ac/tv/${tmdbId}/${season}/${episode}`,
+      'https://vidora.ac'
+    );
+  },
+};
+
 export const VIDEO_PROVIDERS: readonly VideoProviderAdapter[] = [
   vidlinkAdapter,
   vidsrcAdapter,
@@ -801,6 +837,7 @@ export const VIDEO_PROVIDERS: readonly VideoProviderAdapter[] = [
   mappleAdapter,
   vidzeeAdapter,
   vidsrcShAdapter,
+  vidoraAdapter,
 ];
 
 export function getEnabledProviders(): VideoProviderAdapter[] {

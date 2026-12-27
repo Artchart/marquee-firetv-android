@@ -29,6 +29,7 @@ const SERVER_NUMBERS: Record<string, number> = {
   'vidsrc-sh': 18,
   vidscene: 19,
   vidspark: 20,
+  vidora: 21,
 };
 
 function serverNumber(provider: Pick<VideoProviderAdapter, 'id'>): number {

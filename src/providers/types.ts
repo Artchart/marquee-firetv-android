@@ -20,7 +20,8 @@ export type ProviderId =
   | 'vidnest'
   | 'mapple'
   | 'vidzee'
-  | 'vidsrc-sh';
+  | 'vidsrc-sh'
+  | 'vidora';
 
 export type ProviderAvailabilityStatus = 'enabled' | 'disabled';
 
