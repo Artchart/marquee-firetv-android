@@ -29,6 +29,8 @@ interface TvWatchMenuProps {
   onClose: (resume: boolean) => void;
   /** What Left / Back does on the top level, for the hint at the bottom */
   closeHint?: string;
+  /** Opened while OK is held: ignore OK until it is let go */
+  waitForOkRelease?: boolean;
 }
 
 const IDLE_CLOSE_MS = 12000;
@@ -87,7 +89,29 @@ function isOk(e: KeyboardEvent): boolean {
  * list: Up/Down move (wrapping around), OK or Right opens/selects, Left or Back goes up a level.
  * Back on the top level closes the menu and returns to the video; "Exit Player" leaves.
  */
-export function TvWatchMenu({ title, subtitle, items, inputMode, onClose, closeHint = 'back to video' }: TvWatchMenuProps) {
+export function TvWatchMenu({
+  title,
+  subtitle,
+  items,
+  inputMode,
+  onClose,
+  closeHint = 'back to video',
+  waitForOkRelease = false,
+}: TvWatchMenuProps) {
+  const okLockedRef = useRef(waitForOkRelease);
+  useEffect(() => {
+    if (!okLockedRef.current) return;
+    const onKeyUp = (e: KeyboardEvent) => {
+      if (isOk(e)) okLockedRef.current = false;
+    };
+    // A remote that never sends the release: give OK back after a moment anyway
+    const t = window.setTimeout(() => (okLockedRef.current = false), 2500);
+    window.addEventListener('keyup', onKeyUp, true);
+    return () => {
+      window.clearTimeout(t);
+      window.removeEventListener('keyup', onKeyUp, true);
+    };
+  }, []);
   const [path, setPath] = useState<string[]>([]);
   const [index, setIndex] = useState(0);
   const indexByLevelRef = useRef<number[]>([]);
@@ -210,7 +234,7 @@ export function TvWatchMenu({ title, subtitle, items, inputMode, onClose, closeH
       } else if (dir === 'right') {
         const item = list[safeIndex];
         if (item?.children) open(item);
-      } else if (ok && !e.repeat) {
+      } else if (ok && !e.repeat && !okLockedRef.current) {
         const item = list[safeIndex];
         if (item) open(item);
       }

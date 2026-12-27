@@ -57,7 +57,10 @@ export function MovieCard({
   useEffect(() => {
     const el = buttonRef.current;
     if (!el || !openCardMenu) return;
-    const onHold = () => openCardMenu(menuTargetRef.current, el);
+    const onHold = (e: Event) =>
+      openCardMenu(menuTargetRef.current, el, {
+        okStillDown: Boolean((e as CustomEvent<{ okStillDown?: boolean }>).detail?.okStillDown),
+      });
     el.addEventListener(HOLD_MENU_EVENT, onHold);
     return () => el.removeEventListener(HOLD_MENU_EVENT, onHold);
   }, [openCardMenu]);

@@ -638,7 +638,7 @@ export function useTvNavigation({
   const userInteractedOnRouteRef = useRef(false);
   const prevControlModeRef = useRef<RemoteControlMode>(controlMode);
   // OK held on a poster: its quick menu instead of opening it (see HOLD_MENU_MS)
-  const okHoldRef = useRef<{ el: HTMLElement; timer: number } | null>(null);
+  const okHoldRef = useRef<{ el: HTMLElement; timer: number; startedAt: number } | null>(null);
   // The remote's OK sends a key-up here (seen once on this TV); until then OK acts on the press
   const sawOkKeyUpRef = useRef(readOkKeyUpSeen());
 
@@ -938,14 +938,17 @@ export function useTvNavigation({
         // A poster: a short press opens it (on release), holding OK opens its quick menu
         if (sawOkKeyUpRef.current && activeEl.hasAttribute('data-tv-hold-menu')) {
           e.preventDefault();
+          // Still held: some remotes repeat the press without marking it as a repeat
+          if (okHoldRef.current?.el === activeEl) return;
           if (okHoldRef.current) window.clearTimeout(okHoldRef.current.timer);
           const el = activeEl;
           okHoldRef.current = {
             el,
+            startedAt: Date.now(),
             timer: window.setTimeout(() => {
               if (okHoldRef.current?.el !== el) return;
               okHoldRef.current = null;
-              el.dispatchEvent(new CustomEvent(HOLD_MENU_EVENT, { bubbles: true }));
+              el.dispatchEvent(new CustomEvent(HOLD_MENU_EVENT, { bubbles: true, detail: { okStillDown: true } }));
             }, HOLD_MENU_MS),
           };
           return;
@@ -1130,10 +1133,15 @@ export function useTvNavigation({
       }
       const hold = okHoldRef.current;
       if (!hold) return;
-      // Let go before the menu opened: a normal press
       cancelOkHold();
       e.preventDefault();
-      if (document.activeElement === hold.el) hold.el.click();
+      if (document.activeElement !== hold.el) return;
+      // Held long enough (the timer may not have run yet): the menu. Otherwise a normal press.
+      if (Date.now() - hold.startedAt >= HOLD_MENU_MS) {
+        hold.el.dispatchEvent(new CustomEvent(HOLD_MENU_EVENT, { bubbles: true, detail: { okStillDown: false } }));
+      } else {
+        hold.el.click();
+      }
     };
 
     const cancelOkHold = () => {

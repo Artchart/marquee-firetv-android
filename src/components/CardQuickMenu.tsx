@@ -15,7 +15,8 @@ export interface CardMenuTarget {
   voteAverage?: number;
 }
 
-type OpenCardMenu = (target: CardMenuTarget, from: HTMLElement | null) => void;
+/** okStillDown: opened by holding OK, which is still held (its repeats must not pick an item) */
+type OpenCardMenu = (target: CardMenuTarget, from: HTMLElement | null, opts?: { okStillDown?: boolean }) => void;
 
 const CardMenuContext = createContext<OpenCardMenu | null>(null);
 
@@ -42,11 +43,13 @@ type TrailerState = 'idle' | 'loading' | 'none';
 export function CardMenuProvider({ actions, children }: { actions: CardMenuActions; children: React.ReactNode }) {
   const [target, setTarget] = useState<CardMenuTarget | null>(null);
   const [trailer, setTrailer] = useState<TrailerState>('idle');
+  const [okStillDown, setOkStillDown] = useState(false);
   const fromRef = useRef<HTMLElement | null>(null);
   const openIdRef = useRef(0);
 
-  const open = useCallback<OpenCardMenu>((t, from) => {
+  const open = useCallback<OpenCardMenu>((t, from, opts) => {
     fromRef.current = from;
+    setOkStillDown(Boolean(opts?.okStillDown));
     openIdRef.current += 1;
     setTrailer('idle');
     setTarget(t);
@@ -185,6 +188,7 @@ export function CardMenuProvider({ actions, children }: { actions: CardMenuActio
             items={items}
             inputMode={actions.inputMode}
             closeHint="close"
+            waitForOkRelease={okStillDown}
             onClose={() => close(true)}
           />
         </div>
