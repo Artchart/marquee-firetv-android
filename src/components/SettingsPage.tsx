@@ -2,6 +2,7 @@ import { ArrowLeft, Check, ChevronDown, Download, Gamepad2, MousePointer, Rotate
 import { useMemo, useState } from 'react';
 import { getEnabledProviders } from '../providers/adapters';
 import type { ProviderId } from '../providers/types';
+import { useServerNames } from '../providers/displayNames';
 import { getShieldEnvironmentCapabilities, isMarqueeShieldActive } from '../shield/protection';
 import { countRulesetDomains } from '../shield/ruleset';
 import {
@@ -86,6 +87,7 @@ export function SettingsPage({ onBack }: SettingsPageProps) {
   const { settings, stats, ruleset, isCustomRuleset } = useMarqueeShield();
   const { mode: remoteControlMode, setMode: setRemoteControlMode } = useRemoteControlMode();
   const enabledProviders = useMemo(() => getEnabledProviders(), []);
+  const serverNames = useServerNames();
   const rulesetCounts = useMemo(() => countRulesetDomains(ruleset), [ruleset]);
   const envCapabilities = useMemo(() => getShieldEnvironmentCapabilities(), []);
 
@@ -616,12 +618,16 @@ export function SettingsPage({ onBack }: SettingsPageProps) {
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="text-sm sm:text-base font-semibold text-white">
-                      {provider.name}
+                      {serverNames.server(provider)}
                     </span>
-                    <span aria-hidden="true" className="text-zinc-600">
-                      ·
-                    </span>
-                    <span className="text-xs text-zinc-400">{provider.allowedOrigin}</span>
+                    {serverNames.owner && (
+                      <>
+                        <span aria-hidden="true" className="text-zinc-600">
+                          ·
+                        </span>
+                        <span className="text-xs text-zinc-400">{provider.allowedOrigin}</span>
+                      </>
+                    )}
                     {isCustomized && (
                       <>
                         <span aria-hidden="true" className="text-zinc-600">
@@ -633,7 +639,7 @@ export function SettingsPage({ onBack }: SettingsPageProps) {
                       </>
                     )}
                   </div>
-                  {note && <p className="mt-1 text-xs text-zinc-400 leading-relaxed">{note}</p>}
+                  {note && serverNames.owner && <p className="mt-1 text-xs text-zinc-400 leading-relaxed">{note}</p>}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2.5 shrink-0">

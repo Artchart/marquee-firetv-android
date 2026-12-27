@@ -1,5 +1,6 @@
 import { Check, Loader2 } from 'lucide-react';
 import type { ProviderId, VideoProviderAdapter } from '../providers/types';
+import { useServerNames } from '../providers/displayNames';
 
 interface ProviderSelectorProps {
   enabledProviders: VideoProviderAdapter[];
@@ -16,6 +17,7 @@ export function ProviderSelector({
   switching,
   onSelectProvider,
 }: ProviderSelectorProps) {
+  const names = useServerNames();
   return (
     <div className="rounded-xl bg-[#111116] border border-white/8 p-3.5 sm:p-4 mb-4">
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
@@ -53,7 +55,7 @@ export function ProviderSelector({
                 }`}
               >
                 {isSelected && <Check className="w-3.5 h-3.5 shrink-0" />}
-                <span>{provider.name}</span>
+                <span>{names.server(provider)}</span>
               </button>
             );
           })}
@@ -65,7 +67,7 @@ export function ProviderSelector({
           <span>Unavailable sources:</span>
           {disabledProviders.map((provider) => (
             <span key={provider.id} className="whitespace-nowrap">
-              {provider.name} — {provider.statusLabel}
+              {names.server(provider)} — {provider.statusLabel}
             </span>
           ))}
         </div>

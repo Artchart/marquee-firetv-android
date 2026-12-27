@@ -30,6 +30,7 @@ import {
   isApprovedProviderUrl,
 } from '../providers/adapters';
 import type { ProviderId } from '../providers/types';
+import { useServerNames } from '../providers/displayNames';
 import {
   ApiError,
   fetchMovieDetails,
@@ -170,6 +171,9 @@ export function VideoPlayer({
     () => getProviderById(selectedProviderId),
     [selectedProviderId]
   );
+  // "Server 3" on screen; the real name too only with the owner code
+  const names = useServerNames();
+  const selectedProviderLabel = names.server(selectedProvider);
 
   const [iframeLoaded, setIframeLoaded] = useState(false);
   const [playbackError, setPlaybackError] = useState<string | null>(null);
@@ -555,6 +559,9 @@ export function VideoPlayer({
     muted: boolean;
     volume: number;
   } | null>(null);
+  // Some servers start their video muted: turn the sound on once it plays (Fire TV app), unless
+  // someone has already set the sound for this video
+  const autoUnmuteRef = useRef({ done: false, tries: 0, lastAt: 0 });
 
   useEffect(() => {
     const handleClosePlayerMenu = () => {
@@ -834,11 +841,11 @@ export function VideoPlayer({
     if (playbackGate !== 'active' || !playerUrl || iframeLoaded || playbackError) return;
     const timer = window.setTimeout(() => {
       setPlaybackError(
-        `${selectedProvider.name} is taking longer than expected to respond. You can retry or switch to another playback source.`
+        `${selectedProviderLabel} is taking longer than expected to respond. You can retry or switch to another playback source.`
       );
     }, 15000);
     return () => window.clearTimeout(timer);
-  }, [playbackGate, playerUrl, iframeLoaded, playbackError, selectedProvider.name]);
+  }, [playbackGate, playerUrl, iframeLoaded, playbackError, selectedProviderLabel]);
 
   // Focus Resume/Replay prompt primary action on TV / D-pad environments
   useEffect(() => {
@@ -872,7 +879,7 @@ export function VideoPlayer({
 
       if (payload.event === 'error') {
         setPlaybackError(
-          'BingeAPI reported a playback error for this title. Choose another source below or retry.'
+          'This server reported a playback error for this title. Choose another server below or retry.'
         );
         return;
       }
@@ -930,7 +937,7 @@ export function VideoPlayer({
       const payload = event.data as { type?: unknown };
       if (payload.type === 'viduki:all-servers-failed') {
         setPlaybackError(
-          'Viduki reported that all backend servers failed for this title. Try another Viduki API server or switch to another source below.'
+          'Every option of this server failed for this title. Try another option or switch to another server below.'
         );
       }
     };
@@ -1037,7 +1044,7 @@ export function VideoPlayer({
         const field = typeof msg.field === 'string' ? msg.field : 'option';
         if (reason === 'click-required') {
           setVidriftNotice(
-            'Click play inside the VidRift player first, then select your audio track or dubbed version.'
+            'Click play inside the player first, then select your audio track or dubbed version.'
           );
         } else if (reason === 'invalid') {
           setVidriftNotice(
@@ -1302,12 +1309,24 @@ export function VideoPlayer({
   useEffect(() => {
     setBridgeState(null);
     prevBridgePausedRef.current = null;
+    autoUnmuteRef.current = { done: false, tries: 0, lastAt: 0 };
     if (playbackGate !== 'active') return;
     const onMessage = (event: MessageEvent) => {
       const msg = event.data as Record<string, unknown> | null;
       if (!msg || typeof msg !== 'object' || msg.__mq !== 'state') return;
       const paused = Boolean(msg.paused);
       const muted = Boolean(msg.muted);
+
+      const unmute = autoUnmuteRef.current;
+      if (!unmute.done && !paused && selectedProvider.id !== 'vidrift') {
+        if (!muted) {
+          unmute.done = true; // playing with sound
+        } else if (unmute.tries < 4 && Date.now() - unmute.lastAt > 1500) {
+          unmute.tries += 1;
+          unmute.lastAt = Date.now();
+          sendBridgeCommand('mute', false);
+        }
+      }
       const volume =
         typeof msg.volume === 'number' && Number.isFinite(msg.volume)
           ? Math.max(0, Math.min(1, msg.volume))
@@ -1434,6 +1453,7 @@ export function VideoPlayer({
     [sendBridgeCommand]
   );
   const handleBridgeToggleMute = useCallback(() => {
+    autoUnmuteRef.current.done = true;
     setBridgeState((prev) => (prev ? { ...prev, muted: !prev.muted } : prev));
     sendBridgeCommand('mute');
   }, [sendBridgeCommand]);
@@ -1842,7 +1862,7 @@ export function VideoPlayer({
 
           {promptHasResume && !resumeCapabilities.supportsAutoSeek && (
             <p className="mt-3 text-xs text-amber-300/90 leading-relaxed">
-              {selectedProvider.name} starts at 0:00 in standard web browsers. Select Resume to open with your saved timestamp reference ({formatPlaybackTime(promptItem.watchedDuration)}), or switch to VidRift for automatic timestamp seek.
+              {selectedProviderLabel} starts at 0:00 in standard web browsers. Select Resume to open with your saved timestamp reference ({formatPlaybackTime(promptItem.watchedDuration)}), or switch to {names.server({ id: 'vidrift', name: 'VidRift' })} for automatic timestamp seek.
             </p>
           )}
 
@@ -1894,8 +1914,8 @@ export function VideoPlayer({
             <Loader2 className="w-8 h-8 text-[#E50914] animate-spin mb-3" />
             <p className="text-sm font-medium">
               {activeResumeTarget > 2
-                ? `Loading ${selectedProvider.name} at ${formatPlaybackTime(activeResumeTarget)}...`
-                : `Loading ${selectedProvider.name} player...`}
+                ? `Loading ${selectedProviderLabel} at ${formatPlaybackTime(activeResumeTarget)}...`
+                : `Loading ${selectedProviderLabel} player...`}
             </p>
           </div>
         )}
@@ -1904,10 +1924,10 @@ export function VideoPlayer({
           <div className="absolute inset-0 flex flex-col items-center justify-center p-6 text-center bg-[#0D0D12] z-20">
             <AlertTriangle className="w-9 h-9 text-[#E50914] mb-3" />
             <h2 className="font-display text-lg font-bold text-white">
-              {selectedProvider.name} could not load this stream
+              {selectedProviderLabel} could not load this stream
             </h2>
             <p className="mt-1.5 text-sm text-zinc-400 max-w-lg">
-              {!urlResolution.ok ? urlResolution.error : playbackError}
+              {names.text((!urlResolution.ok ? urlResolution.error : playbackError) ?? '')}
             </p>
             <div
               ref={errorActionsRef}
@@ -1925,7 +1945,7 @@ export function VideoPlayer({
                   className="min-h-[40px] px-4 py-2 rounded-lg bg-[#E50914] hover:bg-[#F40A17] text-white text-xs sm:text-sm font-semibold inline-flex items-center gap-2 cursor-pointer"
                 >
                   <RotateCcw className="w-4 h-4" />
-                  <span>Retry {selectedProvider.name}</span>
+                  <span>Retry {selectedProviderLabel}</span>
                 </button>
               )}
               {selectedProvider.serverOptions &&
@@ -1939,7 +1959,7 @@ export function VideoPlayer({
                       onClick={() => handleSelectProviderServer(opt.value)}
                       className="min-h-[40px] px-4 py-2 rounded-lg bg-white/12 hover:bg-white/20 border border-white/15 text-white text-xs sm:text-sm font-medium transition-colors cursor-pointer"
                     >
-                      Try {opt.label}
+                      Try {names.option(selectedProvider, opt)}
                     </button>
                   ))}
               {fallbackProviders.slice(0, 4).map((provider, idx) => (
@@ -1950,7 +1970,7 @@ export function VideoPlayer({
                   onClick={() => handleSelectProvider(provider.id)}
                   className="min-h-[40px] px-4 py-2 rounded-lg bg-white/10 hover:bg-white/18 border border-white/12 text-white text-xs sm:text-sm font-medium transition-colors cursor-pointer"
                 >
-                  Switch to {provider.name}
+                  Switch to {names.server(provider)}
                 </button>
               ))}
             </div>
@@ -1968,9 +1988,9 @@ export function VideoPlayer({
             title={
               title
                 ? mode === 'tv'
-                  ? `${title} Season ${season} Episode ${episode} (${selectedProvider.name})`
-                  : `${title} (${selectedProvider.name})`
-                : `${selectedProvider.name} Video Player`
+                  ? `${title} Season ${season} Episode ${episode} (${selectedProviderLabel})`
+                  : `${title} (${selectedProviderLabel})`
+                : `${selectedProviderLabel} Video Player`
             }
             allow={selectedProvider.embedConfig.allow}
             allowFullScreen={selectedProvider.embedConfig.allowFullScreen}
@@ -2000,7 +2020,7 @@ export function VideoPlayer({
             }}
             onError={() =>
               setPlaybackError(
-                `${selectedProvider.name} failed to load in the player frame. Choose another source below.`
+                `${selectedProviderLabel} failed to load in the player frame. Choose another source below.`
               )
             }
             className="w-full h-full border-0"
@@ -2020,7 +2040,7 @@ export function VideoPlayer({
     ): TvMenuItem[] =>
       options.map((opt) => ({
         id: `${prefix}-${String(opt.value)}`,
-        label: opt.label,
+        label: names.text(opt.label),
         checked: active !== null && String(active) === String(opt.value),
         onSelect: (menu) => {
           onPick(opt.value);
@@ -2120,6 +2140,7 @@ export function VideoPlayer({
           setVidriftMuted(next === 0);
           sendVidriftCommand({ type: 'vidrift:set', volume: next, muted: next === 0 });
         } else {
+          autoUnmuteRef.current.done = true;
           setBridgeState((prev) => (prev ? { ...prev, volume: next, muted: next === 0 } : prev));
           sendBridgeCommand('volume', next);
         }
@@ -2169,10 +2190,10 @@ export function VideoPlayer({
     menuItems.push({
       id: 'source',
       label: 'Source',
-      detail: selectedProvider.name,
+      detail: selectedProviderLabel,
       children: enabledProviders.map((provider) => ({
         id: `provider-${provider.id}`,
-        label: provider.name,
+        label: names.server(provider),
         checked: provider.id === selectedProvider.id,
         onSelect: (menu) => {
           menu.close(false);
@@ -2185,11 +2206,14 @@ export function VideoPlayer({
     if (selectedProvider.serverOptions && selectedProvider.serverOptions.length > 1) {
       menuItems.push({
         id: 'server',
-        label: 'Server',
-        detail: selectedProvider.serverOptions.find((o) => o.value === activeProviderServer)?.label,
+        label: 'Option',
+        detail: (() => {
+          const current = selectedProvider.serverOptions.find((o) => o.value === activeProviderServer);
+          return current ? names.option(selectedProvider, current) : undefined;
+        })(),
         children: selectedProvider.serverOptions.map((opt) => ({
           id: `server-${opt.value}`,
-          label: opt.label,
+          label: names.option(selectedProvider, opt),
           checked: opt.value === activeProviderServer,
           onSelect: (menu) => {
             menu.close(false);
@@ -2299,11 +2323,11 @@ export function VideoPlayer({
       }
     );
 
-    const menuTitle = title ?? selectedProvider.name;
+    const menuTitle = title ?? selectedProviderLabel;
     const menuSubtitle =
       mode === 'tv'
         ? `S${season} · E${episode}${currentEpisodeInfo?.name ? ` — ${currentEpisodeInfo.name}` : ''}`
-        : selectedProvider.name;
+        : selectedProviderLabel;
 
     // The player itself stays in the page (restyled to fill the screen); only the menu is portaled
     tvWatchOverlay = createPortal(
@@ -2349,7 +2373,7 @@ export function VideoPlayer({
         (selectedProvider.id === 'vidrift' ||
           Boolean(selectedProvider.serverOptions && selectedProvider.serverOptions.length > 1)) && (
           <PlayerSourceVariants
-            providerName={selectedProvider.name}
+            providerName={selectedProviderLabel}
             discovering={selectedProvider.id === 'vidrift' ? vidriftDiscovering : false}
             audios={vidriftAudios}
             activeAudioValue={vidriftActiveAudio}
@@ -2357,9 +2381,9 @@ export function VideoPlayer({
             activeSourceValue={vidriftActiveSource}
             servers={vidriftServers}
             activeServerValue={vidriftActiveServer}
-            providerServerOptions={selectedProvider.serverOptions}
+            providerServerOptions={selectedProvider.serverOptions?.map((o) => ({ ...o, label: names.option(selectedProvider, o) }))}
             activeProviderServer={activeProviderServer}
-            providerServerNote={selectedProvider.serverNote}
+            providerServerNote={names.owner ? selectedProvider.serverNote : undefined}
             remoteControls={vidriftRemoteControls}
             notice={vidriftNotice}
             onSelectAudio={handleSelectVidriftAudio}
@@ -2425,10 +2449,12 @@ export function VideoPlayer({
     const current = bridgeState?.volume ?? 1;
     const base = tvMuted && delta > 0 ? 0 : current;
     const next = Math.round(Math.max(0, Math.min(1, base + delta)) * 10) / 10;
+    autoUnmuteRef.current.done = true;
     setBridgeState((prev) => (prev ? { ...prev, volume: next, muted: next === 0 } : prev));
     sendBridgeCommand('volume', next);
   };
   const tvToggleMute = () => {
+    autoUnmuteRef.current.done = true;
     if (tvVolumeIsVidrift) handleVidriftToggleMute();
     else if (bridgeState) handleBridgeToggleMute();
     else sendBridgeCommand('mute');
@@ -2566,7 +2592,7 @@ export function VideoPlayer({
                     className={tvChip(selected)}
                   >
                     {selected && <Check className="w-3.5 h-3.5 shrink-0" />}
-                    <span className="truncate">{provider.name}</span>
+                    <span className="truncate">{names.server(provider)}</span>
                   </button>
                 );
               })}
@@ -2575,7 +2601,7 @@ export function VideoPlayer({
 
           {tvServerOptions && (
             <div data-tv-grid="tv-servers">
-              <p className="mb-1.5 text-xs font-semibold text-zinc-400">Server</p>
+              <p className="mb-1.5 text-xs font-semibold text-zinc-400">Option</p>
               <div className="grid grid-cols-3 gap-1.5">
                 {tvServerOptions.map((opt) => {
                   const selected = opt.value === activeProviderServer;
@@ -2587,7 +2613,7 @@ export function VideoPlayer({
                       onClick={() => handleSelectProviderServer(opt.value)}
                       className={`${tvChip(selected)} !min-h-[32px] !py-1`}
                     >
-                      <span className="truncate">{opt.label}</span>
+                      <span className="truncate">{names.option(selectedProvider, opt)}</span>
                     </button>
                   );
                 })}
@@ -2710,7 +2736,7 @@ export function VideoPlayer({
             aria-checked={shieldSettings.enabled}
             aria-label={`ROCKY Shield ad blocker (${shieldActive ? 'On' : 'Off'}${
               shieldActive && shieldStatus.hasCustomException
-                ? `, protection limited for ${selectedProvider.name}`
+                ? `, protection limited for ${selectedProviderLabel}`
                 : ''
             }). Activate to switch.`}
             onClick={() => updateShieldSettings({ enabled: !shieldSettings.enabled })}
@@ -2777,17 +2803,17 @@ export function VideoPlayer({
           <ShieldAlert className="w-4 h-4 shrink-0 text-amber-400" />
           <span>
             {shieldStatus.level === 'paused-for-provider'
-              ? `Protection limited for this server: Popup Guard and Ad Filter are excepted for ${selectedProvider.name} in Settings.`
+              ? `Protection limited for this server: Popup Guard and Ad Filter are excepted for ${selectedProviderLabel} in Settings.`
               : `Protection limited for this server: ${
                   !shieldStatus.popupGuardActive ? 'Popup Guard' : 'Ad Filter'
-                } is excepted for ${selectedProvider.name} in Settings.`}
+                } is excepted for ${selectedProviderLabel} in Settings.`}
           </span>
         </div>
       )}
 
       {!resumeCapabilities.tracksProgress && (
         <p className="mb-2 text-xs text-zinc-400">
-          Playback position auto-sync is unavailable for {selectedProvider.name} in standard web browsers. Switch to VidLink, BingeAPI, VidRift, or Viduki (or use the ROCKY Fire TV app) for automatic Continue Watching progress.
+          {names.text(`Playback position auto-sync is unavailable for ${selectedProviderLabel} in standard web browsers. Switch to VidLink, BingeAPI, VidRift, or Viduki (or use the ROCKY Fire TV app) for automatic Continue Watching progress.`)}
         </p>
       )}
 
@@ -2800,7 +2826,7 @@ export function VideoPlayer({
             className="mb-3 rounded-lg bg-amber-500/10 border border-amber-500/30 px-3.5 py-2 text-xs text-amber-200 flex flex-wrap items-center justify-between gap-2.5"
           >
             <span>
-              Saved resume point: <strong className="text-white tabular-nums">{formatPlaybackTime(activeResumeTarget)}</strong> — {selectedProvider.name} cannot seek externally in standard web browsers.
+              Saved resume point: <strong className="text-white tabular-nums">{formatPlaybackTime(activeResumeTarget)}</strong> — {selectedProviderLabel} cannot seek externally in standard web browsers.
             </span>
             {selectedProvider.id !== 'vidrift' && (
               <button
@@ -2808,7 +2834,7 @@ export function VideoPlayer({
                 onClick={() => handleSelectProvider('vidrift')}
                 className="min-h-[32px] px-3 py-1 rounded-md bg-[#E50914] hover:bg-[#F40A17] text-white text-xs font-semibold cursor-pointer whitespace-nowrap"
               >
-                Auto-Resume with VidRift
+                Auto-Resume with {names.server({ id: 'vidrift', name: 'VidRift' })}
               </button>
             )}
           </div>
@@ -2825,7 +2851,7 @@ export function VideoPlayer({
       {playerFrameActive && playerUrl && !playbackError && (
         <div className="mb-3 rounded-xl bg-[#E50914]/15 border border-[#E50914]/45 px-4 py-2.5 flex flex-wrap items-center justify-between gap-3">
           <p className="text-xs sm:text-sm text-zinc-100">
-            Remote focus is inside the {selectedProvider.name} player frame. Press Back on your Fire TV remote to return to ROCKY controls.
+            Remote focus is inside the {selectedProviderLabel} player frame. Press Back on your Fire TV remote to return to ROCKY controls.
           </p>
           <button
             type="button"

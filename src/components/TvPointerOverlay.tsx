@@ -248,7 +248,7 @@ export function TvPointerOverlay() {
       if (target.tagName === 'IFRAME') {
         target.focus({ preventScroll: true });
         setIframeHint(
-          'Browser security blocks simulated JS clicks inside cross-origin player frames. Use the VidRift Remote bar, a physical mouse, or the Fire TV Android app for direct player taps.'
+          'Browser security blocks simulated JS clicks inside cross-origin player frames. Use the remote bar under the player, a physical mouse, or the Fire TV Android app for direct player taps.'
         );
         if (hintTimerRef.current) window.clearTimeout(hintTimerRef.current);
         hintTimerRef.current = window.setTimeout(() => setIframeHint(null), 4500);

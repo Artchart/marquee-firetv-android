@@ -215,7 +215,7 @@ const vidsparkAdapter: VideoProviderAdapter = {
 };
 
 const OLLYEMBED_SERVERS = [
-  { value: 'Hindi', label: 'Hindi (Dual Audio)', isHindiFocused: true },
+  { value: 'Hindi', label: 'Hindi (Dual Audio)', hint: 'Hindi', isHindiFocused: true },
   { value: '1', label: 'Server 1' },
   { value: '2', label: 'Server 2' },
   { value: '3', label: 'Server 3' },
@@ -273,8 +273,8 @@ const ollyembedAdapter: VideoProviderAdapter = {
 };
 
 const VIDSRCPK_SOURCES = [
-  { value: 'auto', label: 'Primary (English / Auto)' },
-  { value: 'netmirror', label: 'Backup (Dubbed)', isHindiFocused: true },
+  { value: 'auto', label: 'Primary (English / Auto)', hint: 'English' },
+  { value: 'netmirror', label: 'Backup (Dubbed)', hint: 'Dubbed', isHindiFocused: true },
   { value: 'vidlink', label: 'Alt Mirror' },
 ] as const;
 
@@ -323,9 +323,9 @@ const vidsrcpkAdapter: VideoProviderAdapter = {
 };
 
 const EMBEDWAVE_SERVERS = [
-  { value: 'nxsha', label: 'Multi HD (Default)' },
+  { value: 'nxsha', label: 'Multi HD (Default)', hint: 'HD' },
   { value: 'cinesrc', label: 'Cinesrc' },
-  { value: 'videasy', label: 'Videasy 4K' },
+  { value: 'videasy', label: 'Videasy 4K', hint: '4K' },
 ] as const;
 
 const embedwaveAdapter: VideoProviderAdapter = {
@@ -407,7 +407,7 @@ const twoEmbedAdapter: VideoProviderAdapter = {
 
 const VIDUKI_SERVERS = [
   { value: '1', label: 'API 1 · Multi Server' },
-  { value: '2', label: 'API 2 · Multi-Language (Hindi)', isHindiFocused: true },
+  { value: '2', label: 'API 2 · Multi-Language (Hindi)', hint: 'Hindi', isHindiFocused: true },
   { value: '3', label: 'API 3 · Multi Embeds' },
   { value: '4', label: 'API 4 · Premium Embeds' },
 ] as const;

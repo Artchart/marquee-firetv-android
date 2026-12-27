@@ -164,7 +164,7 @@ export function Footer({ onNavigate }: { onNavigate: (route: AppRoute) => void }
         <div>
           <span className="font-display text-base font-extrabold tracking-tight text-white">ROCKY</span>
           <p className="mt-2 text-xs text-zinc-500 max-w-md leading-relaxed">
-            This product uses the TMDB API but is not endorsed or certified by TMDB. Video playback is provided via embedded VidLink Pro streams.
+            This product uses the TMDB API but is not endorsed or certified by TMDB. Videos play from outside video servers.
           </p>
         </div>
         <div data-tv-row="footer-links" className="flex flex-wrap items-center gap-x-4 gap-y-2 text-xs font-medium text-zinc-400">

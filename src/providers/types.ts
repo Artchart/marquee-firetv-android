@@ -34,6 +34,8 @@ export interface ProviderAudioCapabilities {
 export interface ProviderServerOption {
   value: string;
   label: string;
+  /** Shown to everyone after "Option 2 · ", e.g. Hindi, 4K (the label is only shown to the owner) */
+  hint?: string;
   isHindiFocused?: boolean;
 }
 

@@ -124,6 +124,21 @@ export function reportAccessLocked(reason: string): void {
   window.dispatchEvent(new CustomEvent(ACCESS_LOCKED_EVENT, { detail: { reason } }));
 }
 
+/** Fired when the code in use turns out to be (or stop being) the owner code */
+export const OWNER_EVENT = 'marquee:owner';
+let usingOwnerCode = false;
+
+/** The owner code (OWNER_ACCESS_CODE) is the one in use, as the server last said */
+export function isOwnerCode(): boolean {
+  return usingOwnerCode;
+}
+
+function setUsingOwnerCode(owner: boolean): void {
+  if (owner === usingOwnerCode) return;
+  usingOwnerCode = owner;
+  window.dispatchEvent(new CustomEvent(OWNER_EVENT));
+}
+
 export type AccessCheckResult =
   | { status: 'ok'; required: boolean; owner: boolean }
   | { status: 'denied'; message: string; code: string }
@@ -140,12 +155,16 @@ export async function checkAccessCode(code: string, typed = false): Promise<Acce
     });
     const payload = await response.json().catch(() => ({}));
     if (response.ok && payload?.ok) {
+      setUsingOwnerCode(payload.owner === true);
       return { status: 'ok', required: payload.required !== false, owner: payload.owner === true };
     }
     const message = typeof payload?.error === 'string' ? payload.error : 'This access code is not valid.';
     const errorCode = typeof payload?.code === 'string' ? payload.code : 'ACCESS_DENIED';
     if (response.status === 429) return { status: 'throttled', message };
-    if (response.status === 401 || response.status === 403) return { status: 'denied', message, code: errorCode };
+    if (response.status === 401 || response.status === 403) {
+      setUsingOwnerCode(false);
+      return { status: 'denied', message, code: errorCode };
+    }
     return { status: 'offline' };
   } catch {
     return { status: 'offline' };
