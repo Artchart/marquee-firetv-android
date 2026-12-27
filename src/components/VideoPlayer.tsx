@@ -75,6 +75,9 @@ import { TvWatchMenu, type TvMenuApi, type TvMenuItem } from './TvWatchMenu';
 import { isTvEnvironment } from '../utils/tvEnvironment';
 
 const PREFERRED_PROVIDER_STORAGE_KEY = 'marquee_preferred_provider_v1';
+/** Auto-play next episode: the card shows this many seconds before the end, then counts down */
+const AUTO_NEXT_SHOW_AT_S = 30;
+const AUTO_NEXT_COUNTDOWN_S = 10;
 
 function readPreferredProvider(): ProviderId {
   try {
@@ -1792,6 +1795,97 @@ export function VideoPlayer({
     }
   };
 
+  // ---- Auto-play the next episode: near the end of an episode a card counts down, then the next
+  // one plays (the next season after a season's last). Back on the remote, or Cancel, stops it.
+  const nextEpisodeLabel = useMemo(() => {
+    if (mode !== 'tv' || !seasonData) return null;
+    const eps = seasonData.episodes;
+    const idx = eps.findIndex((ep) => ep.episodeNumber === episode);
+    if (idx !== -1 && idx < eps.length - 1) {
+      const next = eps[idx + 1];
+      return `S${season} · E${next.episodeNumber}${next.name ? ` — ${next.name}` : ''}`;
+    }
+    const seasonIdx = orderedRegularSeasons.findIndex((s) => s.seasonNumber === season);
+    if (seasonIdx !== -1 && seasonIdx < orderedRegularSeasons.length - 1) {
+      return `Season ${orderedRegularSeasons[seasonIdx + 1].seasonNumber} · Episode 1`;
+    }
+    return null;
+  }, [mode, seasonData, episode, season, orderedRegularSeasons]);
+
+  const [autoNext, setAutoNext] = useState<{ key: string; seconds: number } | null>(null);
+  const autoNextDoneRef = useRef<string | null>(null); // cancelled or played: not again for it
+  const handleNextEpisodeRef = useRef(handleNextEpisode);
+  handleNextEpisodeRef.current = handleNextEpisode;
+  const flushProgressRef = useRef(flushLatestProgress);
+  flushProgressRef.current = flushLatestProgress;
+  const episodeKey = `${tmdbId}-${season}-${episode}`;
+  const autoNextAllowed =
+    mode === 'tv' && playbackGate === 'active' && Boolean(nextEpisodeLabel) && !playbackError && Boolean(playerUrl);
+
+  // Watch the position the server reports
+  useEffect(() => {
+    setAutoNext(null);
+    if (!autoNextAllowed) return;
+    const timer = window.setInterval(() => {
+      const p = latestProgressRef.current;
+      const matches =
+        p !== null && p.tmdbId === tmdbId && p.season === season && p.episode === episode && p.totalDuration >= 300;
+      const remaining = matches ? p.totalDuration - p.watchedDuration : Infinity;
+      setAutoNext((current) => {
+        if (current) return remaining > AUTO_NEXT_SHOW_AT_S + 15 ? null : current; // rewound: hide
+        if (autoNextDoneRef.current === episodeKey) return null;
+        if (matches && p.watchedDuration > 60 && remaining <= AUTO_NEXT_SHOW_AT_S) {
+          return { key: episodeKey, seconds: AUTO_NEXT_COUNTDOWN_S };
+        }
+        return null;
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [autoNextAllowed, episodeKey, tmdbId, season, episode]);
+
+  const playNextNow = useCallback(() => {
+    autoNextDoneRef.current = episodeKey;
+    setAutoNext(null);
+    flushProgressRef.current();
+    void handleNextEpisodeRef.current();
+  }, [episodeKey]);
+
+  const cancelAutoNext = useCallback(() => {
+    autoNextDoneRef.current = episodeKey;
+    setAutoNext(null);
+  }, [episodeKey]);
+
+  // The countdown
+  useEffect(() => {
+    if (!autoNext) return;
+    if (autoNext.seconds <= 0) {
+      playNextNow();
+      return;
+    }
+    const t = window.setTimeout(
+      () => setAutoNext((c) => (c && c.key === autoNext.key ? { ...c, seconds: c.seconds - 1 } : c)),
+      1000
+    );
+    return () => window.clearTimeout(t);
+  }, [autoNext, playNextNow]);
+
+  // Back while it counts: cancel (first, before the player's own Back handling)
+  const autoNextShown = Boolean(autoNext);
+  useEffect(() => {
+    if (!autoNextShown) return;
+    const onBack = (e: Event) => {
+      if (tvMenuOpen) return; // the side menu handles Back
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      cancelAutoNext();
+    };
+    const names = ['marquee:before-back', 'marquee:exit-player-focus', 'marquee:player-back'];
+    for (const n of names) window.addEventListener(n, onBack, true);
+    return () => {
+      for (const n of names) window.removeEventListener(n, onBack, true);
+    };
+  }, [autoNextShown, tvMenuOpen, cancelAutoNext]);
+
   if (metaErrorCode === 'NOT_FOUND') {
     return (
       <div className="pt-20">
@@ -2415,6 +2509,43 @@ export function VideoPlayer({
         }
       >
         {playerSurface}
+        {autoNext && nextEpisodeLabel && (
+          <div
+            role="status"
+            aria-live="polite"
+            data-auto-next="true"
+            className="absolute right-3 bottom-16 sm:right-6 sm:bottom-20 z-30 w-[min(92%,380px)] rounded-xl bg-black/85 border border-white/15 p-4 shadow-2xl"
+          >
+            <p className="text-xs font-semibold uppercase tracking-wide text-zinc-400">
+              Next episode in {autoNext.seconds}
+            </p>
+            <p className="mt-1 text-base font-semibold text-white truncate">{nextEpisodeLabel}</p>
+            <div className="mt-2 h-1 rounded-full bg-white/15 overflow-hidden">
+              <div
+                className="h-full bg-[#E50914] transition-[width] duration-1000 ease-linear"
+                style={{ width: `${(autoNext.seconds / AUTO_NEXT_COUNTDOWN_S) * 100}%` }}
+              />
+            </div>
+            <div className="mt-3 flex gap-2">
+              <button
+                type="button"
+                onClick={playNextNow}
+                className="min-h-[40px] px-4 rounded-lg bg-[#E50914] hover:bg-[#F40A17] text-white text-sm font-semibold inline-flex items-center gap-1.5 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+              >
+                <Play className="w-4 h-4 fill-current" />
+                Play now
+              </button>
+              <button
+                type="button"
+                onClick={cancelAutoNext}
+                className="min-h-[40px] px-4 rounded-lg bg-white/10 hover:bg-white/20 border border-white/15 text-white text-sm font-semibold cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white"
+              >
+                Cancel
+              </button>
+            </div>
+            <p className="mt-2 text-xs text-zinc-500">Back on the remote cancels</p>
+          </div>
+        )}
       </div>
   );
 
