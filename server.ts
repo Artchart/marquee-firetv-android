@@ -294,7 +294,7 @@ async function fetchRemoteAccessListOnce(token: string): Promise<string> {
       const devicesFile = gist.files?.[DEVICES_FILE];
       lastFetchedDevicesText = devicesFile ? devicesFile.content ?? '' : null;
       const files = Object.entries(gist.files || {})
-        .filter(([fileName]) => fileName !== DEVICES_FILE && !fileName.startsWith(PROFILE_FILE_PREFIX))
+        .filter(([fileName]) => fileName !== DEVICES_FILE && fileName !== NOTICES_FILE && !fileName.startsWith(PROFILE_FILE_PREFIX))
         .map(([, f]) => f);
       if (files.length === 0) throw new Error('Gist has no files');
       return files.map((f) => f.content || '').join('\n');
@@ -2039,6 +2039,260 @@ function profileActivity(data: Partial<Record<ProfileCollection, SyncItems>>): A
 
 const MAX_SYNC_ITEM_BYTES = 40 * 1024;
 
+// ---------------------------------------------------------------------------
+// Notices from the owner (Settings → Send a notice, owner code only). Saved in the access-list
+// gist as "marquee-notices.json", so every server copy shows the same ones. A notice goes to every
+// code or to one code, as a popup (once per TV, never during a video) or a banner on Home, until
+// it ends or the owner removes it.
+
+const NOTICES_FILE = 'marquee-notices.json';
+const NOTICE_READ_FRESH_MS = 30 * 1000;
+const NOTICE_KEEP_OLD_MS = 14 * 24 * 60 * 60 * 1000; // removed / ended ones, so copies agree
+const MAX_NOTICES = 60;
+const MAX_NOTICE_LENGTH = 200;
+
+interface Notice {
+  id: string;
+  text: string;
+  /** 'all', or the access code it is for */
+  to: string;
+  style: 'popup' | 'banner';
+  createdAt: number;
+  /** null: until removed */
+  endsAt: number | null;
+  removed?: boolean;
+  /** last change, newest wins between server copies */
+  t: number;
+}
+
+let noticeStore: Notice[] = [];
+let noticeReadAt = 0;
+let noticeReading: Promise<void> | null = null;
+const noticeStatus = { lastSaveError: '', lastReadError: '' };
+
+function parseNotices(text: string | null | undefined): Notice[] {
+  if (!text) return [];
+  try {
+    const raw = JSON.parse(text) as { notices?: unknown };
+    if (!Array.isArray(raw.notices)) return [];
+    const out: Notice[] = [];
+    for (const n of raw.notices as Partial<Notice>[]) {
+      if (!n || typeof n.id !== 'string' || typeof n.text !== 'string' || typeof n.t !== 'number') continue;
+      out.push({
+        id: n.id,
+        text: n.text.slice(0, MAX_NOTICE_LENGTH),
+        to: typeof n.to === 'string' && n.to ? n.to : 'all',
+        style: n.style === 'banner' ? 'banner' : 'popup',
+        createdAt: Number(n.createdAt) || n.t,
+        endsAt: typeof n.endsAt === 'number' ? n.endsAt : null,
+        removed: n.removed === true ? true : undefined,
+        t: n.t,
+      });
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+function mergeNotices(a: Notice[], b: Notice[]): Notice[] {
+  const byId = new Map<string, Notice>();
+  for (const n of [...a, ...b]) {
+    const have = byId.get(n.id);
+    if (!have || n.t > have.t || (n.t === have.t && n.removed)) byId.set(n.id, n);
+  }
+  const now = Date.now();
+  return Array.from(byId.values())
+    .filter((n) => {
+      const over = n.removed ? n.t : n.endsAt !== null && n.endsAt <= now ? n.endsAt : null;
+      return over === null || now - over < NOTICE_KEEP_OLD_MS;
+    })
+    .sort((x, y) => y.createdAt - x.createdAt)
+    .slice(0, MAX_NOTICES);
+}
+
+function liveNotices(now = Date.now()): Notice[] {
+  return noticeStore.filter((n) => !n.removed && (n.endsAt === null || n.endsAt > now));
+}
+
+function noticeGistHeaders(withToken: boolean): Record<string, string> {
+  const headers: Record<string, string> = {
+    'User-Agent': 'marquee-access-check',
+    'X-GitHub-Api-Version': '2022-11-28',
+    Accept: 'application/vnd.github+json',
+  };
+  const token = envValue('ACCESS_LIST_TOKEN');
+  if (withToken && token) headers.Authorization = `Bearer ${token}`;
+  return headers;
+}
+
+/** The saved notices, read at most every 30 seconds */
+async function readNoticesFromGist(force = false): Promise<void> {
+  const gistId = getAccessGistId();
+  if (!gistId) return;
+  if (!force && Date.now() - noticeReadAt < NOTICE_READ_FRESH_MS) return;
+  if (noticeReading) return noticeReading;
+  noticeReading = (async () => {
+    try {
+      const res = await fetch(`https://api.github.com/gists/${encodeURIComponent(gistId)}`, {
+        headers: noticeGistHeaders(true),
+        signal: AbortSignal.timeout(6000),
+      });
+      if (!res.ok) throw new Error(`GitHub gist returned HTTP ${res.status}`);
+      const gist = (await res.json()) as { files?: Record<string, { content?: string }> };
+      noticeStore = mergeNotices(noticeStore, parseNotices(gist.files?.[NOTICES_FILE]?.content));
+      noticeStatus.lastReadError = '';
+    } catch (err) {
+      noticeStatus.lastReadError = err instanceof Error ? err.message : String(err);
+    } finally {
+      noticeReadAt = Date.now();
+      noticeReading = null;
+    }
+  })();
+  return noticeReading;
+}
+
+/** Save now (owner changes are rare): read + merge, then write. Returns why it failed, or null. */
+async function saveNoticesToGist(): Promise<string | null> {
+  const gistId = getAccessGistId();
+  if (!gistId) return null; // no gist: notices live in this server's memory only
+  if (!envValue('ACCESS_LIST_TOKEN')) {
+    noticeStatus.lastSaveError = 'ACCESS_LIST_TOKEN is not set, so notices cannot be saved';
+    return noticeStatus.lastSaveError;
+  }
+  try {
+    const current = await fetch(`https://api.github.com/gists/${encodeURIComponent(gistId)}`, {
+      headers: noticeGistHeaders(true),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (current.ok) {
+      const gist = (await current.json()) as { files?: Record<string, { content?: string }> };
+      noticeStore = mergeNotices(noticeStore, parseNotices(gist.files?.[NOTICES_FILE]?.content));
+    }
+    const res = await fetch(`https://api.github.com/gists/${encodeURIComponent(gistId)}`, {
+      method: 'PATCH',
+      headers: { ...noticeGistHeaders(true), 'Content-Type': 'application/json' },
+      body: JSON.stringify({ files: { [NOTICES_FILE]: { content: JSON.stringify({ notices: noticeStore }, null, 1) } } }),
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) {
+      throw new Error(
+        res.status === 403 || res.status === 404
+          ? `GitHub refused to save the notice (HTTP ${res.status}): the token needs gist permission`
+          : `GitHub refused to save the notice (HTTP ${res.status})`
+      );
+    }
+    noticeReadAt = Date.now();
+    noticeStatus.lastSaveError = '';
+    return null;
+  } catch (err) {
+    noticeStatus.lastSaveError = err instanceof Error ? err.message : String(err);
+    console.warn('Saving notices failed:', noticeStatus.lastSaveError);
+    return noticeStatus.lastSaveError;
+  }
+}
+
+function registerNoticeRoutes(
+  app: express.Express,
+  requireOwner: (req: Request, res: Response) => Promise<boolean>
+): void {
+  /** Friends' codes (not the owner's), for "Send to" */
+  const noticeCodes = (): Array<{ code: string; name: string }> => {
+    const entries = new Map<string, AccessEntry>();
+    const fixed = envValue('ACCESS_CODES');
+    if (fixed) parseAccessList(fixed, entries);
+    for (const [code, entry] of accessList.codes) entries.set(code, entry);
+    const owner = normalizeAccessCode(envValue('OWNER_ACCESS_CODE'));
+    return Array.from(entries.entries())
+      .filter(([code]) => code !== owner)
+      .map(([code, entry]) => ({ code, name: entry.name }));
+  };
+  const forOwner = () => {
+    const names = new Map(noticeCodes().map((c) => [c.code, c.name]));
+    return liveNotices().map((n) => ({
+      id: n.id,
+      text: n.text,
+      to: n.to,
+      toName: n.to === 'all' ? 'Everyone' : names.get(n.to) ?? 'A removed code',
+      style: n.style,
+      createdAt: n.createdAt,
+      endsAt: n.endsAt,
+    }));
+  };
+
+  // The notices for the code in use
+  app.get('/api/notices', async (req: Request, res: Response) => {
+    const result = await checkAccess(req, req.headers[ACCESS_HEADER]);
+    if (!result.ok) {
+      res.status(result.status).json({ code: result.code, error: result.error });
+      return;
+    }
+    await readNoticesFromGist();
+    const code = normalizeAccessCode(req.headers[ACCESS_HEADER]);
+    res.json({
+      notices: liveNotices()
+        .filter((n) => n.to === 'all' || (code && n.to === code))
+        .map((n) => ({ id: n.id, text: n.text, style: n.style, createdAt: n.createdAt })),
+    });
+  });
+
+  app.get('/api/notices/manage', async (req: Request, res: Response) => {
+    if (!(await requireOwner(req, res))) return;
+    await ensureAccessListFresh().catch(() => undefined);
+    await readNoticesFromGist();
+    res.json({ notices: forOwner(), codes: noticeCodes(), maxLength: MAX_NOTICE_LENGTH, saveError: noticeStatus.lastSaveError || null });
+  });
+
+  app.post('/api/notices/send', async (req: Request, res: Response) => {
+    if (!(await requireOwner(req, res))) return;
+    const body = (req.body || {}) as { text?: unknown; to?: unknown; style?: unknown; days?: unknown };
+    const text = typeof body.text === 'string' ? body.text.replace(/\s+/g, ' ').trim() : '';
+    if (!text) {
+      res.status(400).json({ code: 'EMPTY', error: 'Type the notice first.' });
+      return;
+    }
+    if (text.length > MAX_NOTICE_LENGTH) {
+      res.status(400).json({ code: 'TOO_LONG', error: `A notice can be up to ${MAX_NOTICE_LENGTH} characters.` });
+      return;
+    }
+    await ensureAccessListFresh().catch(() => undefined);
+    const to = body.to === 'all' ? 'all' : normalizeAccessCode(body.to);
+    if (to !== 'all' && !noticeCodes().some((c) => c.code === to)) {
+      res.status(400).json({ code: 'UNKNOWN_CODE', error: 'That code is not in your list.' });
+      return;
+    }
+    const days = Number(body.days);
+    const now = Date.now();
+    await readNoticesFromGist(true);
+    const notice: Notice = {
+      id: randomBytes(6).toString('hex'),
+      text,
+      to,
+      style: body.style === 'banner' ? 'banner' : 'popup',
+      createdAt: now,
+      endsAt: days === 1 || days === 7 ? now + days * 24 * 60 * 60 * 1000 : null,
+      t: now,
+    };
+    noticeStore = mergeNotices(noticeStore, [notice]);
+    const saveError = await saveNoticesToGist();
+    res.json({ id: notice.id, notices: forOwner(), saveError });
+  });
+
+  app.post('/api/notices/remove', async (req: Request, res: Response) => {
+    if (!(await requireOwner(req, res))) return;
+    const id = typeof req.body?.id === 'string' ? req.body.id : '';
+    await readNoticesFromGist(true);
+    const have = noticeStore.find((n) => n.id === id);
+    if (!have) {
+      res.status(404).json({ code: 'NOT_FOUND', error: 'That notice is already gone.' });
+      return;
+    }
+    noticeStore = mergeNotices(noticeStore, [{ ...have, removed: true, t: Math.max(Date.now(), have.t + 1) }]);
+    const saveError = await saveNoticesToGist();
+    res.json({ notices: forOwner(), saveError });
+  });
+}
+
 function registerProfileRoutes(app: express.Express): void {
   // Bigger bodies than the rest of the API: a TV's first sync sends its whole history
   const json = express.json({ limit: '1mb' });
@@ -2359,6 +2613,7 @@ async function startServer(): Promise<void> {
   });
 
   registerProfileRoutes(app);
+  registerNoticeRoutes(app, requireOwner);
 
   const requireAccess = async (req: Request, res: Response, next: () => void) => {
     try {

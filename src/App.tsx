@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useState } from 'react';
 import { BrowseCategoryPage } from './components/BrowseCategoryPage';
+import { NoticeCenter } from './components/NoticeCenter';
 import { CardMenuProvider, type CardMenuActions } from './components/CardQuickMenu';
 import { CatalogPage } from './components/CatalogPage';
 import { ContinueWatching } from './components/ContinueWatching';
@@ -261,6 +262,7 @@ export default function App() {
     <CardMenuProvider actions={cardMenuActions}>
     <div className="min-h-screen flex flex-col bg-[#08080A] text-[#F4F4F5] overflow-x-hidden">
       <Navbar route={route} onNavigate={(r) => navigate(r)} scrolled={scrolled} />
+      <NoticeCenter view={route.view} />
 
       <main className="flex-1 min-w-0">
         {route.view === 'home' && (

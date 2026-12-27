@@ -18,6 +18,7 @@ import {
 import { useRemoteControlMode } from '../utils/remoteControlMode';
 import { AccessActivitySection } from './AccessActivitySection';
 import { AccessDevicesSection } from './AccessDevicesSection';
+import { NoticesSection } from './NoticesSection';
 import { ProfilesSection } from './ProfilesSection';
 import { clearYouTubeHistory, getWatchedYouTube, getYouTubeInterests } from '../utils/youtubeHistory';
 
@@ -217,6 +218,8 @@ export function SettingsPage({ onBack }: SettingsPageProps) {
       <YouTubeHistorySection />
 
       <AccessActivitySection />
+
+      <NoticesSection />
 
       <AccessDevicesSection />
 
