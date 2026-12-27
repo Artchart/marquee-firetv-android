@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useState } from 'react';
 import { BrowseCategoryPage } from './components/BrowseCategoryPage';
+import { CardMenuProvider, type CardMenuActions } from './components/CardQuickMenu';
 import { CatalogPage } from './components/CatalogPage';
 import { ContinueWatching } from './components/ContinueWatching';
 import { Footer } from './components/FeedbackStates';
@@ -224,7 +225,40 @@ export default function App() {
     [navigate, getItemProgress]
   );
 
+  const cardMenuActions: CardMenuActions = {
+    inputMode: remoteControlMode,
+    getProgress: getItemProgress,
+    isInWatchlist,
+    onPlay: handlePlayById,
+    onResume: handleResumeProgressItem,
+    onRestart: handleRestartProgressItem,
+    onToggleWatchlist: (t) =>
+      toggleWatchlist({
+        tmdbId: t.id,
+        type: t.mediaType,
+        title: t.title,
+        posterPath: t.posterPath,
+        backdropPath: null,
+        releaseYear: t.releaseYear ?? '',
+        voteAverage: t.voteAverage ?? 0,
+      }),
+    onRemoveFromHistory: removeHistoryItem,
+    onOpenDetails: handleOpenDetailsById,
+    onPlayTrailer: (videoId, title) =>
+      handleOpenYouTubeVideo({
+        id: videoId,
+        title: `${title} · Trailer`,
+        channel: '',
+        duration: '',
+        seconds: 0,
+        views: '',
+        published: '',
+        live: false,
+      }),
+  };
+
   return (
+    <CardMenuProvider actions={cardMenuActions}>
     <div className="min-h-screen flex flex-col bg-[#08080A] text-[#F4F4F5] overflow-x-hidden">
       <Navbar route={route} onNavigate={(r) => navigate(r)} scrolled={scrolled} />
 
@@ -424,5 +458,6 @@ export default function App() {
       <MobileNavigation route={route} onNavigate={(r) => navigate(r)} />
       <TvPointerOverlay />
     </div>
+    </CardMenuProvider>
   );
 }

@@ -134,6 +134,19 @@ function getDirectionFromKey(e: KeyboardEvent): Direction | null {
   }
 }
 
+/** Holding OK this long on a poster (data-tv-hold-menu) opens its quick menu */
+const HOLD_MENU_MS = 550;
+export const HOLD_MENU_EVENT = 'marquee:hold-menu';
+const OK_KEYUP_SEEN_KEY = 'marquee-ok-keyup-seen-v1';
+
+function readOkKeyUpSeen(): boolean {
+  try {
+    return localStorage.getItem(OK_KEYUP_SEEN_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
 function isSelectKey(e: KeyboardEvent): boolean {
   return (
     e.key === 'Enter' ||
@@ -624,6 +637,10 @@ export function useTvNavigation({
   const lastRouteKeyRef = useRef<string | null>(null);
   const userInteractedOnRouteRef = useRef(false);
   const prevControlModeRef = useRef<RemoteControlMode>(controlMode);
+  // OK held on a poster: its quick menu instead of opening it (see HOLD_MENU_MS)
+  const okHoldRef = useRef<{ el: HTMLElement; timer: number } | null>(null);
+  // The remote's OK sends a key-up here (seen once on this TV); until then OK acts on the press
+  const sawOkKeyUpRef = useRef(readOkKeyUpSeen());
 
   routeKeyRef.current = routeKey;
 
@@ -918,6 +935,22 @@ export function useTvNavigation({
           return;
         }
 
+        // A poster: a short press opens it (on release), holding OK opens its quick menu
+        if (sawOkKeyUpRef.current && activeEl.hasAttribute('data-tv-hold-menu')) {
+          e.preventDefault();
+          if (okHoldRef.current) window.clearTimeout(okHoldRef.current.timer);
+          const el = activeEl;
+          okHoldRef.current = {
+            el,
+            timer: window.setTimeout(() => {
+              if (okHoldRef.current?.el !== el) return;
+              okHoldRef.current = null;
+              el.dispatchEvent(new CustomEvent(HOLD_MENU_EVENT, { bubbles: true }));
+            }, HOLD_MENU_MS),
+          };
+          return;
+        }
+
         // OK on a search / text box: open the on-screen keyboard. Leave the key to the TV
         // (its default action shows the keyboard), refocus so Android sees a fresh focus from
         // the press, and ask the Fire TV app to show it as well.
@@ -951,6 +984,7 @@ export function useTvNavigation({
 
       const dir = getDirectionFromKey(e);
       if (!dir) return;
+      cancelOkHold();
 
       // Inside a text input, let Left/Right move the text cursor; Up/Down exit cleanly
       if (isTextInputElement(activeEl) && (dir === 'left' || dir === 'right')) {
@@ -1084,6 +1118,30 @@ export function useTvNavigation({
       }
     };
 
+    const handleKeyUp = (e: KeyboardEvent) => {
+      if (!isSelectKey(e)) return;
+      if (!sawOkKeyUpRef.current) {
+        sawOkKeyUpRef.current = true;
+        try {
+          localStorage.setItem(OK_KEYUP_SEEN_KEY, '1');
+        } catch {
+          // fine: remembered until the app restarts
+        }
+      }
+      const hold = okHoldRef.current;
+      if (!hold) return;
+      // Let go before the menu opened: a normal press
+      cancelOkHold();
+      e.preventDefault();
+      if (document.activeElement === hold.el) hold.el.click();
+    };
+
+    const cancelOkHold = () => {
+      if (!okHoldRef.current) return;
+      window.clearTimeout(okHoldRef.current.timer);
+      okHoldRef.current = null;
+    };
+
     const handleMouseMove = (e: MouseEvent) => {
       const prev = lastPointerPosRef.current;
       lastPointerPosRef.current = { x: e.clientX, y: e.clientY };
@@ -1099,11 +1157,14 @@ export function useTvNavigation({
     };
 
     window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keyup', handleKeyUp);
     window.addEventListener('mousemove', handleMouseMove, { passive: true });
     window.addEventListener('touchstart', handleTouchStart, { passive: true });
 
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keyup', handleKeyUp);
+      cancelOkHold();
       window.removeEventListener('mousemove', handleMouseMove);
       window.removeEventListener('touchstart', handleTouchStart);
     };

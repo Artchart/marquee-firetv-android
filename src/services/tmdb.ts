@@ -635,6 +635,23 @@ interface RawMovieDetails {
   recommendations?: { results?: RawTmdbListItem[] };
 }
 
+interface RawVideoList {
+  videos?: { results?: { key?: string; site?: string; type?: string; official?: boolean; iso_639_1?: string }[] };
+}
+
+/** The YouTube id of a title's trailer (a teaser if there's no trailer), or null */
+export async function fetchTrailerKey(id: number, type: MediaType): Promise<string | null> {
+  // The same request as the title's page, so it's often answered from memory
+  const raw = await apiGet<RawVideoList>(type === 'tv' ? `/api/tmdb/tv/${id}` : `/api/tmdb/movie/${id}`);
+  const videos = (raw.videos?.results || []).filter(
+    (v) => v.site === 'YouTube' && typeof v.key === 'string' && /^[\w-]{11}$/.test(v.key)
+  );
+  const score = (v: (typeof videos)[number]) =>
+    (v.type === 'Trailer' ? 4 : v.type === 'Teaser' ? 2 : 0) + (v.official ? 1 : 0);
+  const best = videos.filter((v) => score(v) >= 2).sort((a, b) => score(b) - score(a))[0];
+  return best?.key ?? null;
+}
+
 export async function fetchMovieDetails(id: number): Promise<MovieDetailsData> {
   const raw = await apiGet<RawMovieDetails>(`/api/tmdb/movie/${id}`);
   const releaseDate = raw.release_date || '';

@@ -1,6 +1,8 @@
 import { Bookmark, Check, Film, Play, Tv } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
+import { HOLD_MENU_EVENT } from '../hooks/useTvNavigation';
 import { getPosterUrl } from '../services/tmdb';
+import { useCardMenu } from './CardQuickMenu';
 import type { MediaType } from '../types/media';
 
 interface MovieCardProps {
@@ -47,6 +49,19 @@ export function MovieCard({
     typeof voteAverage === 'number' && voteAverage > 0 ? voteAverage.toFixed(1) : null;
   const resolvedFocusKey = focusKey ?? `card-${mediaType}-${id}`;
 
+  // Holding OK (remote), a long press or a right-click: the quick menu
+  const openCardMenu = useCardMenu();
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const menuTargetRef = useRef({ id, mediaType, title, posterPath, releaseYear, voteAverage });
+  menuTargetRef.current = { id, mediaType, title, posterPath, releaseYear, voteAverage };
+  useEffect(() => {
+    const el = buttonRef.current;
+    if (!el || !openCardMenu) return;
+    const onHold = () => openCardMenu(menuTargetRef.current, el);
+    el.addEventListener(HOLD_MENU_EVENT, onHold);
+    return () => el.removeEventListener(HOLD_MENU_EVENT, onHold);
+  }, [openCardMenu]);
+
   return (
     <article
       className={`tv-poster-card group relative flex flex-col ${
@@ -60,8 +75,18 @@ export function MovieCard({
         className="tv-poster-card-frame relative aspect-[2/3] w-full rounded-xl overflow-hidden bg-[#141418] border border-white/8 transition-transform duration-200 ease-out group-hover:scale-[1.03] group-focus-within:scale-[1.04]"
       >
         <button
+          ref={buttonRef}
           type="button"
           onClick={onSelect}
+          onContextMenu={
+            openCardMenu
+              ? (e) => {
+                  e.preventDefault();
+                  openCardMenu(menuTargetRef.current, e.currentTarget);
+                }
+              : undefined
+          }
+          data-tv-hold-menu={openCardMenu ? 'true' : undefined}
           data-tv-focus-key={resolvedFocusKey}
           data-tv-autofocus={autoFocusTv ? 'true' : undefined}
           aria-label={`Open ${title}`}

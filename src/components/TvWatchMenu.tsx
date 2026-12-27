@@ -27,6 +27,8 @@ interface TvWatchMenuProps {
   items: TvMenuItem[];
   inputMode: 'button' | 'mouse';
   onClose: (resume: boolean) => void;
+  /** What Left / Back does on the top level, for the hint at the bottom */
+  closeHint?: string;
 }
 
 const IDLE_CLOSE_MS = 12000;
@@ -85,7 +87,7 @@ function isOk(e: KeyboardEvent): boolean {
  * list: Up/Down move (wrapping around), OK or Right opens/selects, Left or Back goes up a level.
  * Back on the top level closes the menu and returns to the video; "Exit Player" leaves.
  */
-export function TvWatchMenu({ title, subtitle, items, inputMode, onClose }: TvWatchMenuProps) {
+export function TvWatchMenu({ title, subtitle, items, inputMode, onClose, closeHint = 'back to video' }: TvWatchMenuProps) {
   const [path, setPath] = useState<string[]>([]);
   const [index, setIndex] = useState(0);
   const indexByLevelRef = useRef<number[]>([]);
@@ -296,7 +298,7 @@ export function TvWatchMenu({ title, subtitle, items, inputMode, onClose }: TvWa
         {inputMode === 'button'
           ? depth > 0
             ? 'OK select · Left or Back: previous'
-            : 'OK select · Left or Back: back to video'
+            : `OK select · Left or Back: ${closeHint}`
           : 'Click an option'}
       </p>
     </div>
